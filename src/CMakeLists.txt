@@ -204,28 +204,25 @@ if(PSP)
         set(PSP_TITLE "GTA III")
         set(PSP_MEMSIZE 1)
     endif()
-    # XMB pictures: res/psp-art (your own, not part of the source) when it's
-    # there, else res/psp
-    set(PSP_ART "${PROJECT_SOURCE_DIR}/res/psp")
-    set(PSP_ANIM NULL)
-    if(EXISTS "${PROJECT_SOURCE_DIR}/res/psp-art/PIC1.PNG")
-        set(PSP_ART "${PROJECT_SOURCE_DIR}/res/psp-art")
-    endif()
-    if(EXISTS "${PROJECT_SOURCE_DIR}/res/psp-art/ICON1.PMF")
-        set(PSP_ANIM "${PROJECT_SOURCE_DIR}/res/psp-art/ICON1.PMF")
-    endif()
-    set(PSP_MUSIC NULL)
-    if(EXISTS "${PROJECT_SOURCE_DIR}/res/psp-art/SND0.AT3")
-        set(PSP_MUSIC "${PROJECT_SOURCE_DIR}/res/psp-art/SND0.AT3")
-    endif()
+    # XMB icon, icon video, background and music: res/psp. A res/psp-art
+    # folder (not in git) with any of these files replaces them in a local build.
+    set(PSP_ART_DIRS "${PROJECT_SOURCE_DIR}/res/psp-art" "${PROJECT_SOURCE_DIR}/res/psp")
+    foreach(F ICON0.PNG PIC1.PNG ICON1.PMF SND0.AT3)
+        set(PSP_${F} NULL)
+        foreach(D ${PSP_ART_DIRS})
+            if(PSP_${F} STREQUAL "NULL" AND EXISTS "${D}/${F}")
+                set(PSP_${F} "${D}/${F}")
+            endif()
+        endforeach()
+    endforeach()
     create_pbp_file(
         TARGET ${EXECUTABLE}
         TITLE "${PSP_TITLE}"
         MEMSIZE ${PSP_MEMSIZE}
-        ICON_PATH "${PSP_ART}/ICON0.PNG"
-        BACKGROUND_PATH "${PSP_ART}/PIC1.PNG"
-        ANIM_PATH "${PSP_ANIM}"
-        MUSIC_PATH "${PSP_MUSIC}"
+        ICON_PATH "${PSP_ICON0.PNG}"
+        BACKGROUND_PATH "${PSP_PIC1.PNG}"
+        ANIM_PATH "${PSP_ICON1.PMF}"
+        MUSIC_PATH "${PSP_SND0.AT3}"
         PREVIEW_PATH NULL
         BUILD_PRX
     )
