@@ -481,18 +481,8 @@ void SaveINIControllerSettings()
 
 bool LoadINISettings()
 {
-#ifdef PSP
-	extern void pspTrailsNote(const char *fmt, ...);
-	if (!ini.read(cfg)){
-		pspTrailsNote("INI read %s: failed, Trails stays %d", pspIniPath(), (int)CMBlur::BlurOn);
-		return false;
-	}
-	pspTrailsNote("INI read %s: Graphics/Trails is %s", pspIniPath(),
-		cfg.get("Graphics").has("Trails") ? cfg.get("Graphics").get("Trails").c_str() : "(not there)");
-#else
 	if (!ini.read(cfg))
 		return false;
-#endif
 
 #ifdef IMPROVED_VIDEOMODE
 	ReadIniIfExists("VideoMode", "Width", &FrontEndMenuManager.m_nPrefsWidth);
@@ -526,9 +516,6 @@ bool LoadINISettings()
 	ReadIniIfExists("Graphics", "AspectRatio", &FrontEndMenuManager.m_PrefsUseWideScreen);
 	ReadIniIfExists("Graphics", "VSync", &FrontEndMenuManager.m_PrefsVsyncDisp);
 	ReadIniIfExists("Graphics", "Trails", &CMBlur::BlurOn);
-#ifdef PSP
-	pspTrailsNote("INI Trails now %d", (int)CMBlur::BlurOn);
-#endif
 	ReadIniIfExists("General", "SkinFile", FrontEndMenuManager.m_PrefsSkinFile, 256);
 	ReadIniIfExists("Controller", "Method", &FrontEndMenuManager.m_ControlMethod);
 	ReadIniIfExists("General", "Language", &FrontEndMenuManager.m_PrefsLanguage);
@@ -686,12 +673,6 @@ void SaveINISettings()
 	}
 #endif
 
-#ifdef PSP
-	{
-		extern void pspTrailsNote(const char *fmt, ...);
-		pspTrailsNote("INI write %s: Trails %d", pspIniPath(), (int)CMBlur::BlurOn);
-	}
-#endif
 	ini.write(cfg);
 }
 

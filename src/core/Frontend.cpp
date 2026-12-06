@@ -3763,12 +3763,6 @@ CMenuManager::LoadSettings()
 	int fileHandle = CFileMgr::OpenFile("gta3.set", "r");
 
 	int32 prevLang = m_PrefsLanguage;
-#ifdef PSP
-	{
-		extern void pspTrailsNote(const char *fmt, ...);
-		pspTrailsNote("SETTINGS load: Trails on by default");
-	}
-#endif
 #if GTA_VERSION >= GTA3_PC_11
 	CMBlur::BlurOn = (_dwOperatingSystemVersion != OS_WIN98);
 #else
@@ -5539,14 +5533,6 @@ CMenuManager::ProcessOnOffMenuOptions()
 		break;
 	case MENUACTION_TRAILS:
 		CMBlur::BlurOn = !CMBlur::BlurOn;
-#ifdef PSP
-		{
-			extern void pspTrailsNote(const char *fmt, ...);
-			extern int pspTrailsMenuChange;
-			pspTrailsMenuChange = 1;
-			pspTrailsNote("MENU Trails switched to %d (screen %d, row %d)", (int)CMBlur::BlurOn, m_nCurrScreen, m_nCurrOption);
-		}
-#endif
 		DMAudio.PlayFrontEndSound(SOUND_FRONTEND_MENU_SETTING_CHANGE, 0);
 		SaveSettings();
 		if (CMBlur::BlurOn)

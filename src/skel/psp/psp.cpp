@@ -342,29 +342,6 @@ pspBootNote(const char *fmt, ...)
 	}
 }
 int pspBootWatchFrames;	// frames after a start-up load still to note
-int pspTrailsMenuChange;	// the menu switched Trails this frame (trails.txt)
-
-// userfiles/trails.txt: where the Trails setting came from and every change
-// of it (written without the log too; at most 40 lines a run)
-void
-pspTrailsNote(const char *fmt, ...)
-{
-	static int lines;
-	if(lines >= 40)
-		return;
-	char b[240];
-	va_list ap;
-	va_start(ap, fmt);
-	vsnprintf(b, sizeof(b) - 2, fmt, ap);
-	va_end(ap);
-	strcat(b, "\n");
-	pspLog(b);
-	FILE *f = fopen(pspUserPath("userfiles/trails.txt"), lines++ ? "a" : "w");
-	if(f){
-		fputs(b, f);
-		fclose(f);
-	}
-}
 
 
 // for the freeze watchdog: the main thread may be stuck holding the log's
@@ -2519,17 +2496,6 @@ pspMotionBlurFrame(void)
 		pspBlurShown = speedAlpha;
 	}
 	trailsAsked = false;
-	{
-		// (Trails changing outside the menu: who? the frame it happened)
-		static int lastOn = -1;
-		extern int pspTrailsMenuChange;
-		if(lastOn != (int)CMBlur::BlurOn){
-			if(lastOn >= 0 && !pspTrailsMenuChange)
-				pspTrailsNote("FRAME %u: Trails changed to %d outside the menu", (unsigned)pspFramesDone, (int)CMBlur::BlurOn);
-			lastOn = CMBlur::BlurOn;
-		}
-		pspTrailsMenuChange = 0;
-	}
 }
 
 static uint32 loopMHz(uint32 n);
