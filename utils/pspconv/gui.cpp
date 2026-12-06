@@ -358,7 +358,7 @@ createControls(void)
 	appendLog(L"Converts your own copy of GTA III for the PSP port (re3). No game files come with this program.");
 	appendLog(L"Textures are turned into the PSP's format at the size you choose, models\\gta3.img is rebuilt, and the");
 	appendLog(L"rest the game needs (anim, data, models, TEXT, txd) is copied, with this port's gamefiles over it.");
-	appendLog(L"main.scm and the animations are copied as they are.");
+	appendLog(L"Animations are made the delta streams the game plays; main.scm is copied as it is.");
 	EnableWindow(GetDlgItem(gWnd, ID_CANCEL), FALSE);
 	outputChanged();
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # A pretend GTA III PC folder (from the reVC PSP port's test) for tools/tests/converter/run.sh: the
 # real folder layout, with the repository's own .txd files as textures,
-# dummy animations and files.
+# synthetic animations (tools/tests/anim/mkifp.py) and dummy files.
 # usage: mkgame.py <folder> <repository> [main.scm]
 import math, os, random, shutil, struct, subprocess, sys
 
@@ -16,9 +16,13 @@ def put(rel, data):
         f.write(data)
 
 def ifp(seed):
-    # (an animation file: copied as it is, so any bytes do)
-    r = random.Random(seed)
-    return b'ANPK' + bytes(r.randrange(256) for _ in range(3000 + 500 * seed))
+    # a synthetic animation file (tools/tests/anim/mkifp.py)
+    tmp = os.path.join(dst, '.tmp%d.ifp' % seed)
+    subprocess.check_call([sys.executable, os.path.join(repo, 'tools/tests/anim/mkifp.py'), tmp, tmp + '.txt', str(seed)],
+                          stdout=subprocess.DEVNULL)
+    data = open(tmp, 'rb').read()
+    os.remove(tmp); os.remove(tmp + '.txt')
+    return data
 
 def img(dirrel, imgrel, entries):
     body, d, sector = b'', b'', 0

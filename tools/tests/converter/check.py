@@ -1,12 +1,19 @@
 #!/usr/bin/env python3
 # Checks the converter's output folder (tools/tests/converter/run.sh).
-# usage: check.py <game> <output> lite|normal <audio: none|sfx|all> <shrink 1|2|4> [low] [nomodels]
+# usage: check.py <game> <output> lite|normal <audio: none|sfx|all> <shrink 1|2|4> <anpv tool> [low] [nomodels]
 import os, struct, subprocess, sys
 
-game, out, target, audio, shrink = sys.argv[1:6]
+game, out, target, audio, shrink, anpv = sys.argv[1:7]
 shrink = int(shrink)
-low = 'low' in sys.argv[6:]
-native = 'nomodels' not in sys.argv[6:]
+low = 'low' in sys.argv[7:]
+native = 'nomodels' not in sys.argv[7:]
+
+def to_anpv(data):
+    # (the converter's ANPV of an animation file: tools/tests/anim/anpv.cpp)
+    tmp = os.path.join(out, '..', 'x.ifp')
+    open(tmp, 'wb').write(data)
+    subprocess.check_call([anpv, tmp, tmp + '.anpv'])
+    return open(tmp + '.anpv', 'rb').read()
 bad = []
 
 def files(root):
@@ -156,8 +163,8 @@ for name in src:
     elif name.endswith('.col'):
         check_col(a.rstrip(b'\0'), b, 'gta3.img ' + name, '2 models compact, 1 kept')
     elif name.endswith('.ifp'):
-        # (the animations are copied as they are)
-        expect(a == b, 'gta3.img ' + name + ' changed')
+        # (made ANPV)
+        expect(same_padded(b, to_anpv(a)), 'gta3.img ' + name + ' not the ANPV of the original')
     else:
         expect(a == b, 'gta3.img ' + name + ' changed')
 
@@ -192,8 +199,8 @@ expect(list(os_) == list(od), 'other.img entries differ: %s' % list(od))
 check_archived_dff(os_['extra.dff'], od['extra.dff'], 'other.img extra.dff')
 ped_in = open(os.path.join(game, 'anim/ped.ifp'), 'rb').read()
 ped_out = open(os.path.join(out, 'anim/ped.ifp'), 'rb').read()
-expect(cd['COL_1.IFP'] == cs['COL_1.IFP'], 'cuts.img COL_1.IFP changed')
-expect(ped_out == ped_in, 'anim/ped.ifp changed')
+expect(same_padded(cd['COL_1.IFP'], to_anpv(cs['COL_1.IFP'])), 'cuts.img COL_1.IFP not the ANPV of the original')
+expect(ped_out == to_anpv(ped_in), 'anim/ped.ifp not the ANPV of the original')
 
 # main.scm: copied as it is (the converter changes no script)
 expect(open(os.path.join(out, 'data/main.scm'), 'rb').read() == open(os.path.join(game, 'data/main.scm'), 'rb').read(), 'main.scm changed')

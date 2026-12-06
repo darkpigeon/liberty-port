@@ -36,6 +36,11 @@ CAnimBlendAssociation::CAnimBlendAssociation(CAnimBlendAssociation &other)
 
 CAnimBlendAssociation::~CAnimBlendAssociation(void)
 {
+#ifdef ANIM_DELTA_COMPRESSION
+	if(nodes)
+		for(int i = 0; i < numNodes; i++)
+			nodes[i].Destroy();	// (the key frame players back to their pool)
+#endif
 	FreeAnimBlendNodeArray();
 	link.Remove();
 }
@@ -94,6 +99,9 @@ CAnimBlendAssociation::Init(CAnimBlendAssociation &assoc)
 	for(i = 0; i < numNodes; i++){
 		nodes[i] = assoc.nodes[i];
 		nodes[i].association = this;
+#ifdef ANIM_DELTA_COMPRESSION
+		nodes[i].player = nil;	// (each copy decodes on its own: made when it first plays)
+#endif
 	}
 }
 

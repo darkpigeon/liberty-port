@@ -45,6 +45,9 @@ to `PSP/GAME/` or an **ISO or CSO** disc image to put in `ISO/`. It:
   less memory;
 - makes the collision files (`models/coll/*.col`) compact (16-bit vertices),
   about half their size;
+- turns the animations (`anim/ped.ifp` and the cutscenes in `anim/cuts.img`)
+  into the delta streams the game plays from (see below), about a quarter of
+  their size;
 - rebuilds `models/gta3.img` (and `anim/cuts.img`, and any other `.img`) with
   those files;
 - with sound, makes `AUDIO/SFX.ADP`: the sound effects already in the 4-bit
@@ -53,8 +56,19 @@ to `PSP/GAME/` or an **ISO or CSO** disc image to put in `ISO/`. It:
 - copies the rest the game reads (`anim`, `data`, `models`, `TEXT`, `txd`) with
   this repository's `gamefiles` over it (menu texts, button pictures, fonts).
 
-`main.scm` and the animations are copied as they are: the converter changes no
-script.
+`main.scm` is copied as it is: the converter changes no script.
+
+### Animations
+
+Every PSP build keeps animations the way the Dreamcast port
+([dca3-game](https://github.com/Bruceleeto/dca3-game)) does: each bone's key
+frames are a stream of small changes from one frame to the next (rotations as
+three 16-bit angles, positions in 1/128 m, times in 1/256 s, about 3 bytes a
+key frame instead of 20 or 32), played straight from that stream; no
+animation is ever unpacked in memory. The converter writes them in that
+format (`ANPV`, the same bytes as dca3-game's `animtool`). Animation files
+that weren't converted still work: the game encodes them the same way while
+they load, which takes a little longer.
 
 ### With the window (Windows)
 

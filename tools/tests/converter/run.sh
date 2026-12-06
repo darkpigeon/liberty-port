@@ -5,7 +5,7 @@
 # PSP models, every texture size and sound choice, and check.py checks the
 # output folder: the files that should be there (and not), textures
 # converted, every .img (gta3, cuts, another) rebuilt with the other files
-# unchanged, animations and main.scm unchanged, gamefiles over the game's
+# unchanged, animations made ANPV, main.scm unchanged, gamefiles over the game's
 # files, models made ready for the GE (checkdff.py decodes them and compares
 # them with the originals), collision made compact, SFX.ADP. The same game as
 # an ISO and a CSO is read back (checkiso.py) and compared with the folder.
@@ -17,6 +17,7 @@ trap 'rm -rf "$T"' EXIT
 cmake -S "$R/utils/pspconv" -B "$T/build" -DCMAKE_BUILD_TYPE=Release > "$T/cmake.log" 2>&1 || { cat "$T/cmake.log"; exit 1; }
 cmake --build "$T/build" -j 4 > "$T/build.log" 2>&1 || { grep -E "error" "$T/build.log"; exit 1; }
 
+c++ -std=c++17 -O2 -w -I"$R/utils/pspconv" "$R/tools/tests/anim/anpv.cpp" "$R/utils/pspconv/animconv.cpp" -o "$T/anpv"
 python3 "$R/tools/tests/converter/mkgame.py" "$T/game" "$R"
 n=0
 for target in normal lite; do
@@ -32,7 +33,7 @@ for target in normal lite; do
 		# (an SFX.RAW left from converting before, in different case: it goes)
 		[ $audio != none ] && { mkdir -p "$out/AUDIO"; echo old > "$out/AUDIO/sfx.raw"; }
 		"$T/build/pspconv" "$T/game" "$out" $arg --size $size --audio $audio $models --extras "$R/gamefiles" > "$T/log.txt" || { cat "$T/log.txt"; exit 1; }
-		python3 "$R/tools/tests/converter/check.py" "$T/game" "$out" $target $audio $shrink $(case "$arg" in *low*) echo low;; esac) $([ -n "$models" ] && echo nomodels)
+		python3 "$R/tools/tests/converter/check.py" "$T/game" "$out" $target $audio $shrink "$T/anpv" $(case "$arg" in *low*) echo low;; esac) $([ -n "$models" ] && echo nomodels)
 	done
 done
 # the same game as an ISO and a CSO (with a pretend EBOOT.PBP): checkiso.py

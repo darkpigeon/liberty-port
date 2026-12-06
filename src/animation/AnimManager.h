@@ -91,4 +91,8 @@ public:
 	static void LoadAnimFile(const char *filename);
 	static void LoadAnimFile(int fd, bool compress);
 	static void RemoveLastAnimFile(void);
+#ifdef ANIM_DELTA_COMPRESSION
+	static void LoadAnpvBlock(int fd);	// the converter's ANPV (animconv.cpp)
+	static void LoadAnpkBlockDelta(int fd);	// a PC ANPK block, encoded while loading
+#endif
 };

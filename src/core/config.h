@@ -571,9 +571,10 @@ enum Config {
 	#undef USE_MY_DOCUMENTS		// saves: the PSP's Saved Data Utility
 	#undef MISSION_REPLAY		// mobile feature: saves at every mission start
 	#define AUDIO_PSP		// audio/sampman_psp.cpp: software mixer + ME mp3 decoding
-	#ifdef PSP_LITE
-	#define ANIM_COMPRESSION	// PSP-1000: keep animations compressed, unpack the ones in use
-	#endif
+	#undef ANIM_COMPRESSION
+	#define ANIM_DELTA_COMPRESSION	// every PSP: animations kept as dca3-game's delta streams (about
+					// 3 bytes a key frame) and played from them; ANPV files from the
+					// converter, PC .IFP files encoded while loading
 	#undef EXTERNAL_3D_SOUND	// the game computes volume/pan itself, like the PS2
 	#undef AUDIO_REVERB
 	#undef AUDIO_REFLECTIONS

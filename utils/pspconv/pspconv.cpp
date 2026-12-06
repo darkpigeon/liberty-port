@@ -7,10 +7,10 @@
 //
 // It writes a folder ready to copy to PSP/GAME/<name>/ (add EBOOT.PBP):
 // anim, data, models, TEXT, txd, with converted textures, models and
-// collision, gta3.img rebuilt, the repository's gamefiles over them, and
+// collision and animations, gta3.img rebuilt, the repository's gamefiles over them, and
 // the sound if asked. Or all that and the EBOOT.PBP's program as a PSP disc
-// image, ISO or CSO (the output's ending, or --iso / --cso). main.scm and
-// the animations are copied as they are.
+// image, ISO or CSO (the output's ending, or --iso / --cso). main.scm is
+// copied as it is.
 #include "conv.h"
 #include "fsutil.h"
 

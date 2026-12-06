@@ -1,12 +1,14 @@
 // The converter's work (see conv.h), from the reVC PSP port's converter,
 // for GTA III. Textures: shrunk, palettized (4/8 bit) and swizzled for the
 // PSP GE, so the PSP never decodes or resizes a texture while you play.
-// Models made ready for the GE, collision made compact, the sound effects
-// 4-bit ADPCM. main.scm and the animations are copied as they are.
+// Models made ready for the GE, collision made compact, animations made the
+// delta streams the game plays (ANPV), the sound effects 4-bit ADPCM.
+// main.scm is copied as it is.
 #include "conv.h"
 #include "fsutil.h"
 #include "modelconv.h"
 #include "colconv.h"
+#include "animconv.h"
 #include "sfxconv.h"
 #include "isowrite.h"
 
@@ -264,6 +266,8 @@ struct Job {
 	std::vector<std::string> colFailures;
 	int modelFilesFailed = 0;
 	std::vector<std::string> modelFailures;
+	int anims = 0, animsFailed = 0, animsKept = 0;
+	std::vector<std::string> animFailures;
 	int64_t bytesWritten = 0;
 	std::string work;	// where the files are made: the output folder, or the image's folder
 	bool made = false;	// work is the image's folder, made by this job
@@ -313,6 +317,26 @@ struct Job {
 	void read(const std::string &path, std::vector<uint8_t> &data) {
 		if(!fs::readAll(path, data))
 			fail("can't read %s", path.c_str());
+	}
+
+	// one animation file: ANPV, the delta streams the game plays (a file it
+	// can't convert is copied; the game then encodes it while loading)
+	const std::vector<uint8_t> &anim(const std::string &name, const std::vector<uint8_t> &in, std::vector<uint8_t> &conv) {
+		if(in.empty())
+			return in;
+		if(animconv::isAnpv(in.data(), in.size())){
+			animsKept++;
+			return in;
+		}
+		std::string err;
+		if(animconv::ifpToAnpv(in.data(), in.size(), conv, err)){
+			anims++;
+			return conv;
+		}
+		animsFailed++;
+		if(animFailures.size() < 12)
+			animFailures.push_back(name + " (" + err + ")");
+		return in;
 	}
 };
 
@@ -370,7 +394,7 @@ convertImg(Job &job, const std::string &imgPath, const std::string &dirPath,
 		job.fail("can't write %s", outImg.c_str());
 	}
 	int64_t inBytes = 0, outBytes = 0;
-	int txds = 0, dffs = 0, cols = 0;
+	int txds = 0, dffs = 0, cols = 0, ifps = 0;
 	uint32_t sector = 0;
 	std::vector<uint8_t> buf, conv, padded;
 	try{
@@ -395,6 +419,10 @@ convertImg(Job &job, const std::string &imgPath, const std::string &dirPath,
 					cols++;
 				}else if(!err.empty() && job.colFailures.size() < 8)
 					job.colFailures.push_back(name + " (" + err + ")");
+			}else if(fs::endsWithNoCase(name, ".ifp")){
+				data = &job.anim(name, buf, conv);
+				if(data == &conv)
+					ifps++;
 			}else if(fs::endsWithNoCase(name, ".dff") && job.opt.nativeModels){
 				std::string err;
 				if(modelconv::convertDff(buf.data(), buf.size(), conv, job.models, err)){
@@ -431,8 +459,8 @@ convertImg(Job &job, const std::string &imgPath, const std::string &dirPath,
 	if(n)
 		memcpy(newDir.data(), entries.data(), newDir.size());
 	job.write(outDir, newDir);
-	job.say("%s: %d files (%d texture sets, %d models, %d collision files converted), %.1f MB -> %.1f MB",
-		what, (int)n, txds, dffs, cols, inBytes/1048576.0, outBytes/1048576.0);
+	job.say("%s: %d files (%d texture sets, %d models, %d animation files, %d collision files converted), %.1f MB -> %.1f MB",
+		what, (int)n, txds, dffs, ifps, cols, inBytes/1048576.0, outBytes/1048576.0);
 }
 
 bool
@@ -595,7 +623,7 @@ run(const Options &opt, Listener &listener)
 		const char *size = gShrink == 1 ? "their original size" : gShrink == 2 ? "2x smaller" : "4x smaller (fonts, menus, the radar map and weapon icons 2x)";
 		job.say("%s: textures %s, %s", gLite ? "PSP-1000" : "PSP-2000/3000/Go/Street", size,
 			gLow ? "world textures with 16 colours (people, vehicles and weapons keep 256)" : "256 colours");
-		job.say("main.scm and the animations are copied as they are");
+		job.say("animations made delta streams (ANPV); main.scm copied as it is");
 
 		// what goes out: the game's folders, with the repository's extras over them
 		std::map<std::string, Item> items;
@@ -698,8 +726,9 @@ run(const Options &opt, Listener &listener)
 			if(inArchives.count(key))
 				continue;	// below
 			std::string dst = fs::join(job.work, it.rel);
+			bool isAnim = key.compare(0, 5, "anim/") == 0 && fs::endsWithNoCase(key, ".ifp");
 			bool plain = !((isTextureFolder(key) && fs::endsWithNoCase(key, ".txd")) ||
-				(opt.nativeModels && fs::endsWithNoCase(key, ".dff")) || fs::endsWithNoCase(key, ".col"));
+				(opt.nativeModels && fs::endsWithNoCase(key, ".dff")) || fs::endsWithNoCase(key, ".col") || isAnim);
 			if(image && plain){
 				// (into the image from where it is)
 				job.direct.push_back({ it.rel, it.from });
@@ -735,6 +764,10 @@ run(const Options &opt, Listener &listener)
 						job.modelFailures.push_back(it.rel + " (" + err + ")");
 					job.write(dst, in);
 				}
+				job.advance(it.size);
+			}else if(isAnim){
+				job.read(it.from, in);
+				job.write(dst, job.anim(it.rel, in, conv));
 				job.advance(it.size);
 			}else if(fs::endsWithNoCase(key, ".col")){
 				job.read(it.from, in);
@@ -851,6 +884,10 @@ run(const Options &opt, Listener &listener)
 			for(auto &f : job.colFailures)
 				job.say("  couldn't read %s: copied as it was", f.c_str());
 		}
+		job.say("animations: %d files made delta streams, %d already were, %d copied as they were (the game encodes those while loading)",
+			job.anims, job.animsKept, job.animsFailed);
+		for(auto &f : job.animFailures)
+			job.say("  %s", f.c_str());
 		if(opt.nativeModels){
 			const modelconv::Stats &m = job.models;
 			job.say("models: %d of %d parts made ready for the PSP's GE, %d of them skinned (people) (%.1f MB -> %.1f MB); %d skinned and %d others left as they were",

@@ -29,6 +29,13 @@ CAnimBlendHierarchy::SetName(char *name)
 void
 CAnimBlendHierarchy::CalcTotalTime(void)
 {
+#ifdef ANIM_DELTA_COMPRESSION
+	// (each sequence's stream has its end time in its header)
+	totalLength = 0.0f;
+	for(int i = 0; i < numSequences; i++)
+		if(sequences[i].numFrames > 0)
+			totalLength = Max(totalLength, sequences[i].GetEndTime());
+#else
 	int i, j;
 	totalLength = 0.0f;
 
@@ -38,15 +45,18 @@ CAnimBlendHierarchy::CalcTotalTime(void)
 			seqTime += sequences[i].GetKeyFrame(j)->deltaTime;
 		totalLength = Max(totalLength, seqTime);
 	}
+#endif
 }
 
 void
 CAnimBlendHierarchy::RemoveQuaternionFlips(void)
 {
+#ifndef ANIM_DELTA_COMPRESSION	// (the encoder removes them)
 	int i;
 
 	for(i = 0; i < numSequences; i++)
 		sequences[i].RemoveQuaternionFlips();
+#endif
 }
 
 void
@@ -59,7 +69,7 @@ CAnimBlendHierarchy::RemoveAnimSequences(void)
 void
 CAnimBlendHierarchy::Uncompress(void)
 {
-#ifdef ANIM_COMPRESSION
+#if defined(ANIM_COMPRESSION) && !defined(ANIM_DELTA_COMPRESSION)
 	int i;
 	assert(compressed);
 	for(i = 0; i < numSequences; i++)
@@ -73,7 +83,7 @@ CAnimBlendHierarchy::Uncompress(void)
 void
 CAnimBlendHierarchy::RemoveUncompressedData(void)
 {
-#ifdef ANIM_COMPRESSION
+#if defined(ANIM_COMPRESSION) && !defined(ANIM_DELTA_COMPRESSION)
 	int i;
 	assert(!compressed);
 	for(i = 0; i < numSequences; i++)

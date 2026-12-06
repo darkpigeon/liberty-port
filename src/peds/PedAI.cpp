@@ -4256,8 +4256,12 @@ CPed::SetAnimOffsetForEnterOrExitVehicle(void)
 		if (!seq->HasTranslation())
 			vecPedDraggedOutCarAnimOffset = CVector(0.0f, 0.0f, 0.0f);
 		else {
+#ifdef ANIM_DELTA_COMPRESSION
+			vecPedDraggedOutCarAnimOffset = seq->GetEndTranslation();
+#else
 			KeyFrameTrans *lastFrame = (KeyFrameTrans*)seq->GetKeyFrame(seq->numFrames - 1);
 			vecPedDraggedOutCarAnimOffset = lastFrame->translation;
+#endif
 		}
 	}
 
@@ -4268,8 +4272,12 @@ CPed::SetAnimOffsetForEnterOrExitVehicle(void)
 		if (!seq->HasTranslation())
 			vecPedCarDoorAnimOffset = CVector(0.0f, 0.0f, 0.0f);
 		else {
+#ifdef ANIM_DELTA_COMPRESSION
+			vecPedCarDoorAnimOffset = seq->GetEndTranslation();
+#else
 			KeyFrameTrans *lastFrame = (KeyFrameTrans*)seq->GetKeyFrame(seq->numFrames - 1);
 			vecPedCarDoorAnimOffset = lastFrame->translation;
+#endif
 		}
 	}
 
@@ -4280,8 +4288,12 @@ CPed::SetAnimOffsetForEnterOrExitVehicle(void)
 		if (!seq->HasTranslation())
 			vecPedCarDoorLoAnimOffset = CVector(0.0f, 0.0f, 0.0f);
 		else {
+#ifdef ANIM_DELTA_COMPRESSION
+			vecPedCarDoorLoAnimOffset = seq->GetEndTranslation();
+#else
 			KeyFrameTrans *lastFrame = (KeyFrameTrans*)seq->GetKeyFrame(seq->numFrames - 1);
 			vecPedCarDoorLoAnimOffset = lastFrame->translation;
+#endif
 		}
 	}
 
@@ -4292,8 +4304,12 @@ CPed::SetAnimOffsetForEnterOrExitVehicle(void)
 		if (!seq->HasTranslation())
 			vecPedQuickDraggedOutCarAnimOffset = CVector(0.0f, 0.0f, 0.0f);
 		else {
+#ifdef ANIM_DELTA_COMPRESSION
+			vecPedQuickDraggedOutCarAnimOffset = seq->GetEndTranslation();
+#else
 			KeyFrameTrans *lastFrame = (KeyFrameTrans*)seq->GetKeyFrame(seq->numFrames - 1);
 			vecPedQuickDraggedOutCarAnimOffset = lastFrame->translation;
+#endif
 		}
 	}
 
@@ -4304,8 +4320,12 @@ CPed::SetAnimOffsetForEnterOrExitVehicle(void)
 		if (!seq->HasTranslation())
 			vecPedVanRearDoorAnimOffset = CVector(0.0f, 0.0f, 0.0f);
 		else {
+#ifdef ANIM_DELTA_COMPRESSION
+			vecPedVanRearDoorAnimOffset = seq->GetEndTranslation();
+#else
 			KeyFrameTrans *lastFrame = (KeyFrameTrans*)seq->GetKeyFrame(seq->numFrames - 1);
 			vecPedVanRearDoorAnimOffset = lastFrame->translation;
+#endif
 		}
 	}
 
@@ -4316,8 +4336,12 @@ CPed::SetAnimOffsetForEnterOrExitVehicle(void)
 		if (!seq->HasTranslation())
 			vecPedTrainDoorAnimOffset = CVector(0.0f, 0.0f, 0.0f);
 		else {
+#ifdef ANIM_DELTA_COMPRESSION
+			vecPedTrainDoorAnimOffset = seq->GetEndTranslation();
+#else
 			KeyFrameTrans *lastFrame = (KeyFrameTrans*)seq->GetKeyFrame(seq->numFrames - 1);
 			vecPedTrainDoorAnimOffset = lastFrame->translation;
+#endif
 		}
 	}
 }

@@ -76,3 +76,5 @@ jobs:
       - uses: actions/checkout@v4
       - name: Converter
         run: sh tools/tests/converter/run.sh
+      - name: Animations
+        run: sh tools/tests/anim/run.sh

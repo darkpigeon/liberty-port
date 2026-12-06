@@ -10,6 +10,7 @@
 #include "AnimBlendAssociation.h"
 #include "AnimBlendAssocGroup.h"
 #include "AnimManager.h"
+#include "MemoryHeap.h"
 
 CAnimBlock CAnimManager::ms_aAnimBlocks[NUMANIMBLOCKS];
 CAnimBlendHierarchy CAnimManager::ms_aAnimations[NUMANIMATIONS];
@@ -598,6 +599,9 @@ CAnimManager::Shutdown(void)
 
 	for(i = 0; i < ms_numAnimations; i++)
 		ms_aAnimations[i].Shutdown();
+#ifdef ANIM_DELTA_COMPRESSION
+	CAnimBlendPlayer::ShutdownPool();
+#endif
 
 	delete[] ms_aAnimAssocGroups;
 }
@@ -605,6 +609,12 @@ CAnimManager::Shutdown(void)
 void
 CAnimManager::UncompressAnimation(CAnimBlendHierarchy *hier)
 {
+#ifdef ANIM_DELTA_COMPRESSION
+	// (nothing to unpack: the key frames are played from the delta stream)
+	if(hier->totalLength == 0.0f)
+		hier->CalcTotalTime();
+	return;
+#endif
 	if(!hier->compressed){
 		if(hier->linkPtr){
 			hier->linkPtr->Remove();
@@ -803,6 +813,28 @@ CAnimManager::LoadAnimFile(int fd, bool compress)
 		char ident[4];
 		uint32 size;
 	};
+#ifdef ANIM_DELTA_COMPRESSION
+	{
+		// ANPV (made by the converter), or the PC's ANPK (one block) or
+		// ANLF (several), each sequence encoded into the same delta stream
+		// while it loads
+		IfpHeader hdr;
+		CFileMgr::Read(fd, (char*)&hdr, sizeof(IfpHeader));
+		CFileMgr::Seek(fd, -8, 1);
+		if(!CGeneral::faststrncmp(hdr.ident, "ANPV", 4)){
+			LoadAnpvBlock(fd);
+		}else if(!CGeneral::faststrncmp(hdr.ident, "ANLF", 4)){
+			char buf[256];
+			CFileMgr::Read(fd, (char*)&hdr, sizeof(IfpHeader));
+			ROUNDSIZE(hdr.size);
+			CFileMgr::Read(fd, buf, hdr.size);
+			int numBlocks = *(int*)buf;
+			for(int b = 0; b < numBlocks; b++)
+				LoadAnpkBlockDelta(fd);
+		}else
+			LoadAnpkBlockDelta(fd);
+	}
+#else
 	IfpHeader anpk, info, name, dgan, cpan, anim;
 	int numANPK;
 	char buf[256];
@@ -928,7 +960,202 @@ CAnimManager::LoadAnimFile(int fd, bool compress)
 				hier->CalcTotalTime();
 		}
 	}
+#endif
 }
+
+#ifdef ANIM_DELTA_COMPRESSION
+// The converter's ANPV file (utils/pspconv/animconv.cpp, the same format as
+// dca3-game's animtool): each sequence's delta stream read as it is.
+void
+CAnimManager::LoadAnpvBlock(int fd)
+{
+	struct IfpHeader {
+		char ident[4];
+		uint32 size;
+	};
+	IfpHeader hdr;
+	char buf[256];
+	uint32 totalBytes = 0;
+
+	CFileMgr::Read(fd, (char*)&hdr, sizeof(IfpHeader));
+	assert(hdr.size <= sizeof(buf));
+	CFileMgr::Read(fd, buf, hdr.size);
+	int32 numAnims = 0;
+	CFileMgr::Read(fd, (char*)&numAnims, sizeof(numAnims));
+
+	CAnimBlock *animBlock = &ms_aAnimBlocks[ms_numAnimBlocks++];
+	strncpy(animBlock->name, buf, 24);
+	animBlock->numAnims = numAnims;
+	animBlock->firstIndex = ms_numAnimations;
+
+	for(int j = 0; j < numAnims; j++){
+		assert(ms_numAnimations < NUMANIMATIONS);
+		CAnimBlendHierarchy *hier = &ms_aAnimations[ms_numAnimations++];
+
+		int32 len = 0;
+		CFileMgr::Read(fd, (char*)&len, sizeof(len));
+		assert(len > 0 && len <= (int32)sizeof(buf));
+		CFileMgr::Read(fd, buf, len);
+		hier->SetName(buf);
+
+		int32 numSeqs = 0;
+		CFileMgr::Read(fd, (char*)&numSeqs, sizeof(numSeqs));
+		hier->numSequences = numSeqs;
+		hier->sequences = new CAnimBlendSequence[numSeqs];
+
+		CAnimBlendSequence *seq = hier->sequences;
+		for(int k = 0; k < numSeqs; k++, seq++){
+			CFileMgr::Read(fd, (char*)&len, sizeof(len));
+			assert(len > 0 && len <= (int32)sizeof(buf));
+			CFileMgr::Read(fd, buf, len);
+			seq->SetName(buf);
+
+			int32 numFrames = 0, boneTag = -1;
+			CFileMgr::Read(fd, (char*)&numFrames, sizeof(numFrames));
+			CFileMgr::Read(fd, (char*)&boneTag, sizeof(boneTag));
+			seq->numFrames = numFrames;
+			seq->SetBoneTag(boneTag);
+			if(numFrames == 0)
+				continue;
+
+			uint32 dataSize = 0;
+			uint16 flags = 0;
+			CFileMgr::Read(fd, (char*)&dataSize, sizeof(dataSize));
+			CFileMgr::Read(fd, (char*)&flags, sizeof(flags));
+			uint32 payload = dataSize > sizeof(flags) ? dataSize - sizeof(flags) : 0;
+			PUSH_MEMID(MEMID_ANIMATION);
+			seq->keyFrames = payload ? RwMalloc(payload) : nil;
+			POP_MEMID();
+			if(seq->keyFrames)
+				CFileMgr::Read(fd, (char*)seq->keyFrames, payload);
+			else if(payload){
+				CFileMgr::Seek(fd, payload, 1);	// (out of memory: the bone stays still)
+				seq->numFrames = 0;
+			}
+			seq->type = flags;
+			totalBytes += payload;
+		}
+		hier->CalcTotalTime();
+	}
+	debug("ANPV %s: %d animations, %u KB\n", animBlock->name, numAnims, totalBytes / 1024);
+}
+
+// A PC ANPK block: each sequence's key frames read as floats into scratch
+// buffers and encoded into the delta stream (CAnimBlendSequence::
+// EncodeDeltaKeyframes), so unconverted animations are played the same way.
+void
+CAnimManager::LoadAnpkBlockDelta(int fd)
+{
+	#define ROUNDSIZE(x) if((x) & 3) (x) += 4 - ((x)&3)
+	struct IfpHeader {
+		char ident[4];
+		uint32 size;
+	};
+	IfpHeader anpk, info, name, dgan, cpan, anim;
+	char buf[256];
+	float *fbuf = (float*)buf;
+
+	CFileMgr::Read(fd, (char*)&anpk, sizeof(IfpHeader));
+	ROUNDSIZE(anpk.size);
+	CFileMgr::Read(fd, (char*)&info, sizeof(IfpHeader));
+	ROUNDSIZE(info.size);
+	CFileMgr::Read(fd, buf, info.size);
+	CAnimBlock *animBlock = &ms_aAnimBlocks[ms_numAnimBlocks++];
+	strncpy(animBlock->name, buf+4, 24);
+	animBlock->numAnims = *(int*)buf;
+	animBlock->firstIndex = ms_numAnimations;
+
+	int scratchCap = 0;
+	CQuaternion *rots = nil;
+	CVector *trans = nil;
+	float *times = nil;
+	uint32 rawBytes = 0, deltaBytes = 0;
+
+	for(int j = 0; j < animBlock->numAnims; j++){
+		assert(ms_numAnimations < NUMANIMATIONS);
+		CAnimBlendHierarchy *hier = &ms_aAnimations[ms_numAnimations++];
+
+		CFileMgr::Read(fd, (char*)&name, sizeof(IfpHeader));
+		ROUNDSIZE(name.size);
+		CFileMgr::Read(fd, buf, name.size);
+		hier->SetName(buf);
+
+		CFileMgr::Read(fd, (char*)&dgan, sizeof(IfpHeader));
+		ROUNDSIZE(dgan.size);
+		CFileMgr::Read(fd, (char*)&info, sizeof(IfpHeader));
+		ROUNDSIZE(info.size);
+		CFileMgr::Read(fd, buf, info.size);
+		hier->numSequences = *(int*)buf;
+		hier->sequences = new CAnimBlendSequence[hier->numSequences];
+
+		CAnimBlendSequence *seq = hier->sequences;
+		for(int k = 0; k < hier->numSequences; k++, seq++){
+			CFileMgr::Read(fd, (char*)&cpan, sizeof(IfpHeader));
+			CFileMgr::Read(fd, (char*)&anim, sizeof(IfpHeader));
+			ROUNDSIZE(anim.size);
+			CFileMgr::Read(fd, buf, anim.size);
+			int numFrames = *(int*)(buf+28);
+			seq->SetName(buf);
+			if(anim.size == 44)
+				seq->SetBoneTag(*(int*)(buf+40));
+			if(numFrames == 0)
+				continue;
+
+			bool hasScale = false, hasTranslation = false;
+			CFileMgr::Read(fd, (char*)&info, sizeof(info));
+			if(!CGeneral::faststrncmp(info.ident, "KRTS", 4))
+				hasScale = true;
+			else if(!CGeneral::faststrncmp(info.ident, "KRT0", 4))
+				hasTranslation = true;
+
+			if(numFrames > scratchCap){
+				if(rots) RwFree(rots);
+				if(trans) RwFree(trans);
+				if(times) RwFree(times);
+				scratchCap = Max(numFrames, 128);
+				rots = (CQuaternion*)RwMalloc(sizeof(CQuaternion)*scratchCap);
+				trans = (CVector*)RwMalloc(sizeof(CVector)*scratchCap);
+				times = (float*)RwMalloc(sizeof(float)*scratchCap);
+				assert(rots && trans && times);
+			}
+
+			for(int l = 0; l < numFrames; l++){
+				if(hasScale){
+					CFileMgr::Read(fd, buf, 0x2C);
+					trans[l] = CVector(fbuf[4], fbuf[5], fbuf[6]);
+					times[l] = fbuf[10];	// (scaling ignored)
+				}else if(hasTranslation){
+					CFileMgr::Read(fd, buf, 0x20);
+					trans[l] = CVector(fbuf[4], fbuf[5], fbuf[6]);
+					times[l] = fbuf[7];
+				}else{
+					CFileMgr::Read(fd, buf, 0x14);
+					times[l] = fbuf[4];
+				}
+				rots[l] = CQuaternion(fbuf[0], fbuf[1], fbuf[2], fbuf[3]);
+				rots[l].Invert();
+			}
+
+			// the shortest way between key frames (as RemoveQuaternionFlips)
+			for(int l = 1; l < numFrames; l++)
+				if(DotProduct(rots[l-1], rots[l]) < 0.0f)
+					rots[l] = -rots[l];
+
+			bool hasTrans = hasScale || hasTranslation;
+			rawBytes += numFrames * (hasTrans ? 32 : 20);	// (as float key frames: KeyFrameTrans, KeyFrame)
+			deltaBytes += seq->EncodeDeltaKeyframes(rots, trans, times, numFrames, hasTrans);
+		}
+		hier->CalcTotalTime();
+	}
+
+	if(rots) RwFree(rots);
+	if(trans) RwFree(trans);
+	if(times) RwFree(times);
+	debug("ANIMS %s: %d animations, key frames %u KB -> delta %u KB\n",
+		animBlock->name, animBlock->numAnims, rawBytes / 1024, deltaBytes / 1024);
+	#undef ROUNDSIZE
+}
+#endif
 
 void
 CAnimManager::RemoveLastAnimFile(void)
