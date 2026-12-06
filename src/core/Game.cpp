@@ -5,6 +5,7 @@
 #include "platform.h"
 
 #include "Game.h"
+#include "PCSave.h"
 #include "main.h"
 #include "RwHelper.h"
 #include "Accident.h"
@@ -1005,6 +1006,8 @@ void CGame::InitialiseWhenRestarting(void)
 #ifdef PSP
 			extern void pspSetLastSlot(int slot);
 			pspSetLastSlot(FrontEndMenuManager.m_nCurrSaveSlot);	// the game starts with it next time
+			extern void pspBootNote(const char *fmt, ...);
+			pspBootNote("LOAD slot %d: loaded", FrontEndMenuManager.m_nCurrSaveSlot + 1);
 #endif
 			DMAudio.ResetTimers(CTimer::GetTimeInMilliseconds());
 			CTrain::InitTrains();
@@ -1012,6 +1015,10 @@ void CGame::InitialiseWhenRestarting(void)
 		}
 		else
 		{
+#ifdef PSP
+			extern void pspBootNote(const char *fmt, ...);
+			pspBootNote("LOAD slot %d: failed (error %d): new game", FrontEndMenuManager.m_nCurrSaveSlot + 1, (int)PcSaveHelper.nErrorCode);
+#endif
 			for ( int32 i = 0; i < 50; i++ )
 			{
 				HandleExit();

@@ -295,6 +295,34 @@ pspLogFlush(void)
 	pspLog(nil);
 }
 
+// userfiles/boot.txt: what start-up chose and what came of it, one line a
+// step, written even without the log (pspBootNote(nil) starts it again)
+#include <stdarg.h>
+void
+pspBootNote(const char *fmt, ...)
+{
+	static int lines;
+	if(fmt == nil){
+		lines = 0;
+		return;
+	}
+	if(lines >= 16)
+		return;
+	char b[200];
+	va_list ap;
+	va_start(ap, fmt);
+	vsnprintf(b, sizeof(b) - 2, fmt, ap);
+	va_end(ap);
+	strcat(b, "\n");
+	pspLog(b);
+	FILE *f = fopen(pspUserPath("userfiles/boot.txt"), lines++ ? "a" : "w");
+	if(f){
+		fputs(b, f);
+		fclose(f);
+	}
+}
+int pspBootWatchFrames;	// frames after a start-up load still to note
+
 
 // for the freeze watchdog: the main thread may be stuck holding the log's
 // lock (or the allocator's), so never wait for it for long
@@ -3664,19 +3692,10 @@ realMain(int argc, char *argv[])
 					// checked now, before the game starts, as the menu's Load does
 					// (CheckSlotDataValid also names the file to load)
 					bool saveGood = as >= 0 && !menuWanted && CheckSlotDataValid(as);
-					{
-						char b[128];
-						snprintf(b, sizeof(b), "BOOT last save: slot %d, L %s\n", as + 1,
-							menuWanted ? "held: menu" : as < 0 ? "not held, no save: menu" :
-							saveGood ? "not held: loading it" : "not held, the save didn't check out: menu");
-						pspLog(b);
-						// (also when there's no log: what start-up chose and why)
-						FILE *bf = fopen(pspUserPath("userfiles/boot.txt"), "w");
-						if(bf){
-							fputs(b, bf);
-							fclose(bf);
-						}
-					}
+					pspBootNote(nil);
+					pspBootNote("BOOT last save: slot %d, L %s", as + 1,
+						menuWanted ? "held: menu" : as < 0 ? "not held, no save: menu" :
+						saveGood ? "not held: loading it" : "not held, the save didn't check out: menu");
 					if(saveGood){
 						// the same steps as loading from the menu at start-up
 						FrontEndMenuManager.m_nCurrSaveSlot = as;	// (remembered as the last slot once loaded)
@@ -3733,6 +3752,13 @@ realMain(int argc, char *argv[])
 							pspFrameStartUs = sceKernelGetSystemTimeLow();
 							pspFrameStartRun = pspMainRunUs();
 							RsEventHandler(rsIDLE, (void *)TRUE);
+							if(pspBootWatchFrames > 0 && (--pspBootWatchFrames == 0 || pspBootWatchFrames == 89)){
+								CPlayerPed *pl = FindPlayerPed();
+								pspBootNote("PLAY %s: player at %.0f %.0f %.0f, level %d, cutscene %d, menu %d",
+									pspBootWatchFrames ? "first frame" : "after 3 s",
+									pl ? pl->GetPosition().x : 0.0f, pl ? pl->GetPosition().y : 0.0f, pl ? pl->GetPosition().z : 0.0f,
+									(int)CGame::currLevel, (int)CCutsceneMgr::IsRunning(), (int)FrontEndMenuManager.m_bMenuActive);
+							}
 						}else
 							sceDisplayWaitVblankStart();	// sleep until the next vblank
 					}
@@ -3763,6 +3789,7 @@ realMain(int argc, char *argv[])
 			// (each step is written to the log at once: a save that doesn't
 			// load shows where it stopped)
 			pspStep = "restart: loading a save, shutting the game down"; pspLog("restart: loading a save, shutting the game down\n"); pspLogFlush();
+			pspBootNote("RESTART to load slot %d", FrontEndMenuManager.m_nCurrSaveSlot + 1);
 			CGame::ShutDownForRestart();
 			pspStep = "restart: shut down, starting again"; pspLog("restart: shut down, starting again\n"); pspLogFlush();
 			CGame::InitialiseWhenRestarting();
@@ -3770,8 +3797,11 @@ realMain(int argc, char *argv[])
 			DMAudio.ChangeMusicMode(MUSICMODE_GAME);
 			LoadSplash(GetLevelSplashScreen(CGame::currLevel));
 			pspStep = "restart: done"; pspLog("restart: done\n"); pspLogFlush();
+			pspBootNote("RESTART done: level %d", (int)CGame::currLevel);
+			pspBootWatchFrames = 90;	// the first 3 s of play: is it still the save?
 			FrontEndMenuManager.m_bWantToLoad = false;
 		}else{
+			pspBootNote("RESTART without a save (game state %d, first time %d)", (int)gGameState, (int)FrontEndMenuManager.m_bFirstTime);
 			if(gGameState == GS_PLAYING_GAME)
 				CGame::ShutDown();
 			CTimer::Stop();
