@@ -75,6 +75,9 @@
 #include "MemoryHeap.h"
 #ifdef USE_OUR_VERSIONING
 #include "GitSHA1.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#endif
 #endif
 
 GlobalScene Scene;
@@ -658,7 +661,27 @@ LoadingScreen(const char *str1, const char *str2, const char *splashscreen)
 {
 	CSprite2d *splash;
 
-#ifdef DISABLE_LOADING_SCREEN
+#ifdef PSP
+	{
+		extern void psPrintMemory(const char *where);
+		extern void pspLogFlush(void);
+		debug("LOADING: %s %s\n", str1 ? str1 : "", str2 ? str2 : "");
+		pspLogFlush();	// (a load that hangs: where)
+		psPrintMemory("loading");
+	}
+	// The loading screen, but redrawn at most every 100 ms: drawing it for
+	// every one of the loading steps would make loading slower. The bar
+	// still counts every step.
+	if(str1){
+		static uint32 lastDraw;
+		uint32 now = pspTimeUs();
+		if(lastDraw && now - lastDraw < 100000 && NumberOfChunksLoaded > 0.0f){
+			NumberOfChunksLoaded += 1;
+			return;
+		}
+		lastDraw = now;
+	}
+#elif defined(DISABLE_LOADING_SCREEN)
 	if (str1 && str2)
 		return;
 #endif
@@ -1492,24 +1515,89 @@ Render2dStuff(void)
 
 	MusicManager.DisplayRadioStationName();
 	TheConsole.Display();
+#ifdef PSP
+	PSPPROF_DECL;
+#endif
 #ifdef GTA_SCENE_EDIT
 	if(CSceneEdit::m_bEditOn)
 		CSceneEdit::Draw();
 	else
 #endif
 		CHud::Draw();
+#ifdef PSP
+	PSPPROF_LAP(25);
+#endif
 	CUserDisplay::OnscnTimer.ProcessForDisplay();
 	CMessages::Display();
 	CDarkel::DrawMessages();
 	CGarages::PrintMessages();
 	CPad::PrintErrorMessage();
+#ifdef PSP
+	PSPPROF_LAP(27);
+#endif
 	CFont::DrawFonts();
+#ifdef PSP
+	PSPPROF_LAP(28);
+#endif
 
 #ifdef DEBUGMENU
 	DebugMenuRender();
 #endif
+#ifdef PSP
+	extern void pspCheatMenuDraw(void);
+	pspCheatMenuDraw();
+#endif
 	POP_RENDERGROUP();
 }
+
+#ifdef PSP
+#include <psputils.h>
+#include <pspkernel.h>
+#include "PlayerPed.h"
+unsigned int pspProf[PSPPROF_SLOTS];
+namespace rw { namespace psp {
+void overlayBegin(void); void overlayEnd(void); int32 overlayReplay(void); void overlayDiscard(void);
+} }
+// The HUD (radar, health, money, texts...) is built every other frame, the
+// frame in between reuses the GE commands of the last one. Not while
+// aiming: the crosshair has to follow the camera every frame.
+bool pspCheatMenuOpen(void);
+static void
+pspRender2dStuff(void)
+{
+	static bool drewLast;
+	static float skippedStep;
+	bool live = !pspTune.halfRateHud || pspCheatMenuOpen() || CTimer::GetIsPaused();
+	int mode = TheCamera.Cams[TheCamera.ActiveCam].Mode;
+	if(mode == CCam::MODE_SNIPER || mode == CCam::MODE_SNIPER_RUNABOUT ||
+	   mode == CCam::MODE_ROCKETLAUNCHER || mode == CCam::MODE_ROCKETLAUNCHER_RUNABOUT ||
+	   mode == CCam::MODE_M16_1STPERSON || mode == CCam::MODE_M16_1STPERSON_RUNABOUT ||
+	   mode == CCam::MODE_1STPERSON || mode == CCam::MODE_HELICANNON_1STPERSON)
+		live = true;
+	CPlayerPed *pl = FindPlayerPed();
+	if(pl && (pl->bIsAimingGun || pl->m_pPointGunAt))
+		live = true;
+	if(!live && drewLast && rw::psp::overlayReplay()){
+		drewLast = false;
+		skippedStep += CTimer::GetTimeStep();
+		return;
+	}
+	// the HUD's fades and timers run on the time step: give them the
+	// time of the frame they missed too
+	float ts = CTimer::GetTimeStep();
+	CTimer::SetTimeStep(ts + skippedStep);
+	skippedStep = 0.0f;
+	if(live)
+		rw::psp::overlayDiscard();
+	else
+		rw::psp::overlayBegin();
+	Render2dStuff();
+	if(!live)
+		rw::psp::overlayEnd();
+	CTimer::SetTimeStep(ts);
+	drewLast = true;
+}
+#endif
 
 void
 RenderMenus(void)
@@ -1781,10 +1869,20 @@ Idle(void *arg)
 	// The count is taken once, loading in the middle of a frame calls CTimer::Update()
 	{
 		uint32 logicalFrames = CTimer::GetLogicalFramesPassed();
+#ifdef PSP
+		// The PSP draws a frame per logical frame (30 fps on the vblank grid,
+		// skel/psp/psp.cpp): nothing to draw in between, so no snapshots and
+		// no interpolation (it would only cost CPU and draw a frame behind)
+#define PSP_NO_INTERPOLATION
+#endif
+#ifndef PSP_NO_INTERPOLATION
 		RestoreMovingEntities();
+#endif
 		for(uint32 i = 0; i < logicalFrames; i++){
 			CTimer::UpdateLogicalFrame();
+#ifndef PSP_NO_INTERPOLATION
 			SnapshotMovingEntities();
+#endif
 			CPointLights::InitPerLogicalFrame();
 			CGame::Process();
 			TheCamera.UpdateAverageSpeed();
@@ -1792,7 +1890,9 @@ Idle(void *arg)
 			DMAudio.Service();
 		}
 		CTimer::SetTimeStepForRender();
+#ifndef PSP_NO_INTERPOLATION
 		InterpolateMovingEntities();
+#endif
 	}
 
 	// with the menu up the game is paused, so the pads and the menu run once per rendered
@@ -1908,11 +2008,25 @@ Idle(void *arg)
 #endif
 
 		tbStartTimer(0, "RenderMotionBlur");
+#ifdef PSP
+		{
+			extern void pspMotionBlurFrame(void);
+			pspMotionBlurFrame();	// before the colour filter and the HUD
+			unsigned int t0 = pspTimeUs();
+			TheCamera.RenderMotionBlur();
+			pspProf[24] += pspTimeUs() - t0;
+		}
+#else
 		TheCamera.RenderMotionBlur();
+#endif
 		tbEndTimer("RenderMotionBlur");
 
 		tbStartTimer(0, "Render2dStuff");
+#ifdef PSP
+		pspRender2dStuff();
+#else
 		Render2dStuff();
+#endif
 		tbEndTimer("Render2dStuff");
 	}else{
 #ifdef ASPECT_RATIO_SCALE

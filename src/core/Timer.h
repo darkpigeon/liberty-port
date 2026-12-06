@@ -84,7 +84,12 @@ public:
 	// logical frames covered by the rendered frame Update() timed
 	static uint32 GetLogicalFramesPassed(void) { return m_LogicalFramesPassed; }
 	// how far into the next logical frame that rendered frame is, 0 to 1
+#ifdef PSP
+	// a frame is drawn per logical frame on the PSP: always the latest state
+	static float GetLogicalFrameFraction(void) { return 1.0f; }
+#else
 	static float GetLogicalFrameFraction(void) { return ms_fLogicalFrameFraction; }
+#endif
 	// length of the rendered frame in logical frames, not scaled by the time scale
 	static float GetRenderFrameLength(void) { return ms_fRenderFrameLength; }
 	static uint32 GetRenderFrameCounter(void) { return m_RenderFrameCounter; }

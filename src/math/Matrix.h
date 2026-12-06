@@ -131,3 +131,13 @@ class CCompressedMatrix : public CCompressedMatrixNotAligned
 {
 	int _alignment; // no clue what would this align to
 };
+
+#ifdef PSP
+inline CVector
+operator*(const CMatrix &mat, const CVector &vec)
+{
+	return CVector(mat.rx * vec.x + mat.fx * vec.y + mat.ux * vec.z + mat.px,
+	               mat.ry * vec.x + mat.fy * vec.y + mat.uy * vec.z + mat.py,
+	               mat.rz * vec.x + mat.fz * vec.y + mat.uz * vec.z + mat.pz);
+}
+#endif

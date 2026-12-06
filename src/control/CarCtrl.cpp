@@ -1,6 +1,9 @@
 #include "common.h"
 
 #include "CarCtrl.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#endif
 
 #include "Accident.h"
 #include "Automobile.h"
@@ -120,7 +123,11 @@ CCarCtrl::GenerateOneRandomCar()
 	CZoneInfo zone;
 	CTheZones::GetZoneInfoForTimeOfDay(&vecTargetPos, &zone);
 	pPlayer->m_nTrafficMultiplier = pPlayer->m_fRoadDensity * zone.carDensity;
-	if (NumRandomCars >= pPlayer->m_nTrafficMultiplier * CarDensityMultiplier * CIniFile::CarNumberMultiplier)
+	if (NumRandomCars >= pPlayer->m_nTrafficMultiplier * CarDensityMultiplier * CIniFile::CarNumberMultiplier
+#ifdef PSP
+		* pspTune.carDensity * pspDynDensity	// car_density, auto quality
+#endif
+		)
 		return;
 	if (NumFiretrucksOnDuty + NumAmbulancesOnDuty + NumParkedCars + NumMissionCars + NumLawEnforcerCars + NumRandomCars >= MaxNumberOfCarsInUse)
 		return;
@@ -1986,6 +1993,15 @@ void CCarCtrl::ReInit(void)
 
 void CCarCtrl::DragCarToPoint(CVehicle* pVehicle, CVector* pPoint)
 {
+#ifdef PSP
+	// cars on rails are far from the player: when the remembered road
+	// triangle doesn't fit any more, look for the new one only every other
+	// frame (half of these cars each frame) and keep the last height else
+	bool skipLines = ((CTimer::GetFrameCounter() + ((uintptr)pVehicle >> 6)) & 1) != 0;
+#define DRAG_LINE(x) (!skipLines && (x))
+#else
+#define DRAG_LINE(x) (x)
+#endif
 	CVector2D posBehind = (CVector2D)pVehicle->GetPosition() - 3 * pVehicle->GetForward() / 2;
 	CVector2D posTarget = *pPoint;
 	CVector2D direction = posBehind - posTarget;
@@ -1997,16 +2013,16 @@ void CCarCtrl::DragCarToPoint(CVehicle* pVehicle, CVector* pPoint)
 	if (CCollision::IsStoredPolyStillValidVerticalLine(CVector(posTarget.x, posTarget.y, pVehicle->GetPosition().z - 3.0f),
 	  pVehicle->GetPosition().z - 3.0f, point, &pVehicle->m_aCollPolys[0])){
 		actualAheadZ = point.point.z;
-	}else if (CWorld::ProcessVerticalLine(CVector(posTarget.x, posTarget.y, pVehicle->GetPosition().z + 1.5f),
+	}else if (DRAG_LINE(CWorld::ProcessVerticalLine(CVector(posTarget.x, posTarget.y, pVehicle->GetPosition().z + 1.5f),
 	  pVehicle->GetPosition().z - 2.0f, point,
-	  pRoadObject, true, false, false, false, false, false, &pVehicle->m_aCollPolys[0])){
+	  pRoadObject, true, false, false, false, false, false, &pVehicle->m_aCollPolys[0]))){
 		actualAheadZ = point.point.z;
 		pVehicle->m_pCurGroundEntity = pRoadObject;
 		if (ThisRoadObjectCouldMove(pRoadObject->GetModelIndex()))
 			pVehicle->m_aCollPolys[0].valid = false;
-	}else if (CWorld::ProcessVerticalLine(CVector(posTarget.x, posTarget.y, pVehicle->GetPosition().z + 3.0f),
+	}else if (DRAG_LINE(CWorld::ProcessVerticalLine(CVector(posTarget.x, posTarget.y, pVehicle->GetPosition().z + 3.0f),
 	  pVehicle->GetPosition().z - 3.0f, point,
-	  pRoadObject, true, false, false, false, false, false, &pVehicle->m_aCollPolys[0])) {
+	  pRoadObject, true, false, false, false, false, false, &pVehicle->m_aCollPolys[0]))){
 		actualAheadZ = point.point.z;
 		pVehicle->m_pCurGroundEntity = pRoadObject;
 		if (ThisRoadObjectCouldMove(pRoadObject->GetModelIndex()))
@@ -2018,16 +2034,16 @@ void CCarCtrl::DragCarToPoint(CVehicle* pVehicle, CVector* pPoint)
 	if (CCollision::IsStoredPolyStillValidVerticalLine(CVector(midPos.x, midPos.y, pVehicle->GetPosition().z - 3.0f),
 	  pVehicle->GetPosition().z - 3.0f, point, &pVehicle->m_aCollPolys[1])){
 		actualBehindZ = point.point.z;
-	}else if (CWorld::ProcessVerticalLine(CVector(midPos.x, midPos.y, pVehicle->GetPosition().z + 1.5f),
+	}else if (DRAG_LINE(CWorld::ProcessVerticalLine(CVector(midPos.x, midPos.y, pVehicle->GetPosition().z + 1.5f),
 	  pVehicle->GetPosition().z - 2.0f, point,
-	  pRoadObject, true, false, false, false, false, false, &pVehicle->m_aCollPolys[1])){
+	  pRoadObject, true, false, false, false, false, false, &pVehicle->m_aCollPolys[1]))){
 		actualBehindZ = point.point.z;
 		pVehicle->m_pCurGroundEntity = pRoadObject;
 		if (ThisRoadObjectCouldMove(pRoadObject->GetModelIndex()))
 			pVehicle->m_aCollPolys[1].valid = false;
-	}else if (CWorld::ProcessVerticalLine(CVector(midPos.x, midPos.y, pVehicle->GetPosition().z + 3.0f),
+	}else if (DRAG_LINE(CWorld::ProcessVerticalLine(CVector(midPos.x, midPos.y, pVehicle->GetPosition().z + 3.0f),
 	  pVehicle->GetPosition().z - 3.0f, point,
-	  pRoadObject, true, false, false, false, false, false, &pVehicle->m_aCollPolys[1])){
+	  pRoadObject, true, false, false, false, false, false, &pVehicle->m_aCollPolys[1]))){
 		actualBehindZ = point.point.z;
 		pVehicle->m_pCurGroundEntity = pRoadObject;
 		if (ThisRoadObjectCouldMove(pRoadObject->GetModelIndex()))
@@ -2044,6 +2060,7 @@ void CCarCtrl::DragCarToPoint(CVehicle* pVehicle, CVector* pPoint)
 	pVehicle->GetUp() = CrossProduct(pVehicle->GetRight(), pVehicle->GetForward());
 	pVehicle->SetPosition((CVector(midPos.x, midPos.y, actualBehindZ) + CVector(posTarget.x, posTarget.y, actualAheadZ)) / 2);
 	pVehicle->GetMatrix().GetPosition().z += pVehicle->GetHeightAboveRoad();
+#undef DRAG_LINE
 }
 
 float CCarCtrl::FindSpeedMultiplier(float angleChange, float minAngle, float maxAngle, float coef)

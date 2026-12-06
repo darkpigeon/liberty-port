@@ -514,6 +514,11 @@ cMusicManager::ServiceGameMode()
 			&& FindPlayerVehicle() != nil
 			&& !UsesPoliceRadio(FindPlayerVehicle())) {
 
+#ifdef PSP
+				extern int pspRadioStep;
+				int pspStep = pspRadioStep;	// d-pad left: -1 (skel/psp/psp.cpp)
+				pspRadioStep = 0;
+#endif
 				if (CPad::GetPad(0)->ChangeStationJustDown()) {
 					gRetuneCounter = 30;
 					gNumRetunePresses++;
@@ -526,6 +531,14 @@ cMusicManager::ServiceGameMode()
 					}
 #endif
 				}
+#ifdef PSP
+				// d-pad left in a vehicle: the previous station (skel/psp/psp.cpp)
+				else if(pspStep < 0 && !CPad::GetPad(0)->ArePlayerControlsDisabled()) {
+					gRetuneCounter = 30;
+					gNumRetunePresses--;
+					AudioManager.PlayOneShot(AudioManager.m_nFrontEndEntity, SOUND_FRONTEND_RADIO_CHANGE, 1.0f);
+				}
+#endif
 #ifdef RADIO_SCROLL_TO_PREV_STATION
 				else if(!CPad::GetPad(0)->ArePlayerControlsDisabled() && (CPad::GetPad(0)->GetMouseWheelDownJustDown() || CPad::GetPad(0)->GetMouseWheelUpJustDown())) {
 					int scrollNext = ControlsManager.GetControllerKeyAssociatedWithAction(VEHICLE_CHANGE_RADIO_STATION, MOUSE);

@@ -28,6 +28,20 @@
 #include "CutsceneMgr.h"
 #include "CdStream.h"
 #include "Streaming.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#include <pspthreadman.h>
+// CPU time this thread has run, in microseconds
+static uint32 pspThreadRunUs(void)
+{
+	SceKernelThreadRunStatus st;
+	st.size = sizeof(st);
+	if(sceKernelReferThreadRunStatus(0, &st) < 0) return 0;
+	return st.runClocks.low;
+}
+#define PSP_MIN_TRAFFIC_MODELS 4
+static bool IsCarModelLoadedForTraffic(int32 mi);
+#endif
 #ifdef FIX_BUGS
 #include "Replay.h"
 #endif
@@ -219,6 +233,11 @@ CStreaming::Init2(void)
 #ifdef GTA_PC
 #define MB (1024*1024)
 
+#ifdef PSP
+	// what the PSP has left after the fixed game data and the sound cache
+	ms_memoryAvailable = pspStreamingBudget();
+	desiredNumVehiclesLoaded = 10;	// (a little variety in the traffic)
+#else
 	extern size_t _dwMemAvailPhys;
 	ms_memoryAvailable = (_dwMemAvailPhys - 10*MB)/2;
 	if(ms_memoryAvailable < 50*MB)
@@ -226,6 +245,7 @@ CStreaming::Init2(void)
 	desiredNumVehiclesLoaded = (int32)((ms_memoryAvailable / MB - 50) / 3 + 12);
 	if(desiredNumVehiclesLoaded > MAXVEHICLESLOADED)
 		desiredNumVehiclesLoaded = MAXVEHICLESLOADED;
+#endif
 	debug("Memory allocated to Streaming is %zuMB", ms_memoryAvailable/MB); // original modifier was %d
 #undef MB
 #endif
@@ -323,13 +343,28 @@ CStreaming::Update(void)
 	if(CTimer::GetIsPaused())
 		return;
 
+#ifdef PSP
+	// The scans of the sectors around the camera (what to request, which
+	// far objects to drop) go through hundreds of entities in slow memory:
+	// every other frame is enough. The requests of the frame in between
+	// stay in the list (they're only cleared after a new scan).
+	static uint32 scanFrame;
+	bool scanNow = (++scanFrame & 1) || CCutsceneMgr::IsCutsceneProcessing();
+#endif
 	train = FindPlayerTrain();
 	if(train && train->GetPosition().z < 0.0f){
 		RequestSubway();
 		requestedSubway = true;
-	}else if(!ms_disableStreaming)
+	}else if(!ms_disableStreaming
+#ifdef PSP
+		&& scanNow
+#endif
+		)
 		AddModelsToRequestList(TheCamera.GetPosition());
 
+#ifdef PSP
+	if(scanNow)
+#endif
 	DeleteFarAwayRwObjects(TheCamera.GetPosition());
 
 	if(!ms_disableStreaming &&
@@ -1167,6 +1202,14 @@ CStreaming::RemoveLeastUsedModel(void)
 
 	for(si = ms_endLoadedList.m_prev; si != &ms_startLoadedList; si = si->m_prev){
 		streamId = si - ms_aInfoForModel;
+#ifdef PSP
+		// keep a few traffic car models: with the small budget, the ones just
+		// loaded (no car out yet) went first, and all the traffic became the
+		// player's car (the only model left)
+		if(streamId >= MI_FIRST_VEHICLE && streamId <= MI_GHOST &&
+		   ms_numVehiclesLoaded <= PSP_MIN_TRAFFIC_MODELS && IsCarModelLoadedForTraffic(streamId))
+			continue;
+#endif
 		if(streamId < STREAM_OFFSET_TXD){
 			if (CModelInfo::GetModelInfo(streamId)->GetNumRefs() == 0) {
 				RemoveModel(streamId);
@@ -1180,8 +1223,23 @@ CStreaming::RemoveLeastUsedModel(void)
 			}
 		}
 	}
+#ifdef PSP
+	return ms_numVehiclesLoaded > PSP_MIN_TRAFFIC_MODELS && RemoveLoadedVehicle();
+#else
 	return ms_numVehiclesLoaded > 7 && RemoveLoadedVehicle();
+#endif
 }
+
+#ifdef PSP
+static bool
+IsCarModelLoadedForTraffic(int32 mi)
+{
+	for(int i = 0; i < MAXVEHICLESLOADED; i++)
+		if(CStreaming::ms_vehiclesLoaded[i] == mi)
+			return true;
+	return false;
+}
+#endif
 
 void
 CStreaming::RemoveAllUnusedModels(void)
@@ -2687,9 +2745,13 @@ CStreaming::MakeSpaceFor(int32 size)
 #ifdef FIX_BUGS
 #define MB (1024 * 1024)
 	if(ms_memoryAvailable == 0) {
+#ifdef PSP
+		ms_memoryAvailable = pspStreamingBudget();
+#else
 		extern size_t _dwMemAvailPhys;
 		ms_memoryAvailable = (_dwMemAvailPhys - 10 * MB) / 2;
 		if(ms_memoryAvailable < 50 * MB) ms_memoryAvailable = 50 * MB;
+#endif
 	}
 #undef MB
 #endif

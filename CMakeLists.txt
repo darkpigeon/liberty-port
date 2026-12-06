@@ -23,8 +23,23 @@ endif()
 
 if(WIN32)
     set(${PROJECT}_AUDIOS "OAL" "MSS")
+elseif(PSP)
+    set(${PROJECT}_AUDIOS "PSP")
 else()
     set(${PROJECT}_AUDIOS "OAL")
+endif()
+
+if(PSP)
+    # Sony PSP port: librw "PSP" platform (GE renderer in vendor/librw/src/psp),
+    # own audio backend (src/audio/sampman_psp.cpp, MP3 on the Media Engine)
+    option(${PROJECT}_PSP_LITE "Build for the PSP-1000 (32 MB)" OFF)
+    if(${PROJECT}_PSP_LITE)
+        add_compile_definitions(PSP_LITE)
+    endif()
+    set(${PROJECT}_AUDIO "PSP" CACHE STRING "Audio" FORCE)
+    set(LIBRW_PLATFORM "PSP" CACHE STRING "librw platform")
+    set(LIBRW_TOOLS OFF CACHE BOOL "" FORCE)
+    set(LIBRW_INSTALL OFF CACHE BOOL "" FORCE)
 endif()
 
 set(${PROJECT}_AUDIO "OAL" CACHE STRING "Audio")

@@ -32,6 +32,10 @@
 #include "GenericGameStorage.h"
 #include "MemoryCard.h"
 #include "Camera.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+extern bool pspOrbitCam;
+#endif
 
 enum
 {
@@ -344,6 +348,14 @@ CCamera::Process(void)
 
 	if(m_bUseNearClipScript)
 		RwCameraSetNearClipPlane(Scene.camera, m_fNearClipScript);
+#ifdef PSP
+	// Cutscenes ask for a 0.1 m near plane. With the PSP's 16 bit depth
+	// buffer that leaves 5-15 mm depth steps at the usual distance of the
+	// actors, and their clothes flicker through each other. 0.4 m is still
+	// closer than any cutscene camera.
+	if(CCutsceneMgr::IsRunning() && RwCameraGetNearClipPlane(Scene.camera) < 0.4f)
+		RwCameraSetNearClipPlane(Scene.camera, 0.4f);
+#endif
 
 	deltaBeta = newBeta - oldBeta;
 	while(deltaBeta >= PI) deltaBeta -= 2*PI;
@@ -745,6 +757,9 @@ CCamera::Process(void)
 	GenerationDistMultiplier = LODDistMultiplier;
 	LODDistMultiplier *= CRenderer::ms_lodDistScale;
 #endif
+#ifdef PSP
+	LODDistMultiplier *= pspDynLodScale;	// lod_scale and auto quality (psp_settings.txt)
+#endif
 
 	// a jump to a new camera is no speed, UpdateAverageSpeed measures from here
 	if(m_bJustInitalised || m_bJust_Switched){
@@ -1086,6 +1101,10 @@ CCamera::CamControl(void)
 			if(m_bLookingAtPlayer && pTargetEntity->IsPed() && !m_WideScreenOn && !Cams[0].Using3rdPersonMouseCam()
 #ifdef FREE_CAM
 			   && !CCamera::bFreeCam
+#endif
+#ifdef PSP
+			   // L + nub turns the camera instead of the first person look
+			   && !pspOrbitCam
 #endif
 			   ){
 				// See if we want to enter first person mode

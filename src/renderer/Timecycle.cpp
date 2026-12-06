@@ -9,6 +9,9 @@
 #include "CutsceneMgr.h"
 #include "FileMgr.h"
 #include "Timecycle.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#endif
 
 int32 CTimeCycle::m_nAmbientRed[NUMHOURS][NUMWEATHERS];
 int32 CTimeCycle::m_nAmbientGreen[NUMHOURS][NUMWEATHERS];
@@ -291,6 +294,16 @@ CTimeCycle::Update(void)
 
 	if(m_FogReduction != 0)
 		m_fCurrentFarClip = Max(m_fCurrentFarClip, m_FogReduction/64.0f * 650.0f);
+#ifdef PSP
+	// shorter draw distance on the PSP, with the fog pulled in to hide the edge
+	if(m_fCurrentFarClip > pspDynDrawDistance){
+		float s = pspDynDrawDistance / m_fCurrentFarClip;
+		m_fCurrentFarClip = pspDynDrawDistance;
+		m_fCurrentFogStart *= s;
+	}
+	if(m_fCurrentFogStart > m_fCurrentFarClip*0.6f)
+		m_fCurrentFogStart = m_fCurrentFarClip*0.6f;
+#endif
 	m_nCurrentFogColourRed = (m_nCurrentSkyTopRed + 2*m_nCurrentSkyBottomRed) / 3;
 	m_nCurrentFogColourGreen = (m_nCurrentSkyTopGreen + 2*m_nCurrentSkyBottomGreen) / 3;
 	m_nCurrentFogColourBlue = (m_nCurrentSkyTopBlue + 2*m_nCurrentSkyBottomBlue) / 3;

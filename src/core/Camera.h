@@ -15,7 +15,14 @@ enum
 	MAX_NUM_OF_NODES = 800	// for trains
 };
 
+#ifdef PSP
+// a bit further out on the PSP: the GE only has a 16 bit depth buffer
+// (near_clip in psp_settings.txt)
+extern float gPspDefaultNear;
+#define DEFAULT_NEAR (gPspDefaultNear)
+#else
 #define DEFAULT_NEAR (0.9f)
+#endif
 enum
 {
 	CAM_ZOOM_1STPRS,

@@ -2,6 +2,17 @@ find_package(Threads REQUIRED)
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 
 file(GLOB_RECURSE ${PROJECT}_SOURCES "*.cpp" "*.h" "*.rc")
+if(PSP)
+    # only the PSP platform layer and audio backend
+    list(FILTER ${PROJECT}_SOURCES EXCLUDE REGEX "/skel/(win|glfw)/")
+    list(FILTER ${PROJECT}_SOURCES EXCLUDE REGEX "/extras/custompipes")
+    list(FILTER ${PROJECT}_SOURCES EXCLUDE REGEX "/audio/(oal|eax)/")
+    list(FILTER ${PROJECT}_SOURCES EXCLUDE REGEX "/audio/sampman_(oal|miles|null)\\.cpp")
+    list(FILTER ${PROJECT}_SOURCES EXCLUDE REGEX "\\.rc$")
+else()
+    list(FILTER ${PROJECT}_SOURCES EXCLUDE REGEX "/skel/psp/")
+    list(FILTER ${PROJECT}_SOURCES EXCLUDE REGEX "/audio/sampman_psp\\.cpp")
+endif()
 
 function(header_directories RETURN_LIST)
     file(GLOB_RECURSE ALL_SRCS *.h *.cpp *.c)
@@ -67,12 +78,16 @@ elseif(${PROJECT}_AUDIO STREQUAL "MSS")
     find_package(MilesSDK REQUIRED)
     target_compile_definitions(${EXECUTABLE} PRIVATE AUDIO_MSS)
     target_link_libraries(${EXECUTABLE} PRIVATE MilesSDK::MilesSDK)
+elseif(${PROJECT}_AUDIO STREQUAL "PSP")
+    target_compile_definitions(${EXECUTABLE} PRIVATE AUDIO_PSP)
 endif()
 
-find_package(mpg123 REQUIRED)
-target_link_libraries(${EXECUTABLE} PRIVATE
-    MPG123::libmpg123
-)
+if(NOT PSP)
+    find_package(mpg123 REQUIRED)
+    target_link_libraries(${EXECUTABLE} PRIVATE
+        MPG123::libmpg123
+    )
+endif()
 if(${PROJECT}_WITH_OPUS)
     find_package(opusfile REQUIRED)
     target_link_libraries(${EXECUTABLE} PRIVATE
@@ -125,7 +140,7 @@ elseif(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
     )
 endif()
 
-if(NINTENDO_SWITCH)
+if(NINTENDO_SWITCH OR PSP)
     set(${PROJECT}_C_CXX_EXTENSIONS ON)
 else()
     set(${PROJECT}_C_CXX_EXTENSIONS OFF)
@@ -166,6 +181,52 @@ if(${PROJECT}_INSTALL)
     if(MSVC)
         install(FILES $<TARGET_PDB_FILE:${EXECUTABLE}> DESTINATION "." OPTIONAL)
     endif()
+endif()
+
+if(PSP)
+    target_compile_definitions(${EXECUTABLE} PRIVATE PSP_PORT _GNU_SOURCE)
+    target_compile_options(${EXECUTABLE} PRIVATE
+        -G0 -ffast-math -fsingle-precision-constant -fno-exceptions -fno-rtti
+        -fno-strict-aliasing -Wno-narrowing -Wno-pedantic -Wno-double-promotion)
+    target_link_libraries(${EXECUTABLE} PRIVATE
+        pspgum_vfpu pspvfpu pspgu pspge pspdisplay pspctrl psppower psprtc
+        pspvram pspfpu psputility pspaudio pspaudiocodec)
+    # memory guard and thread hooks in skel/psp/psp.cpp
+    target_link_options(${EXECUTABLE} PRIVATE
+        -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=memalign
+        -Wl,--wrap=sinf -Wl,--wrap=cosf -Wl,--wrap=sceKernelCreateThread -Wl,--wrap=sceGeListUpdateStallAddr)
+    if(${PROJECT}_PSP_LITE)
+        set(PSP_TITLE "GTA III - liberty-port PSP-1000")
+        set(PSP_MEMSIZE 0)
+    else()
+        set(PSP_TITLE "GTA III")
+        set(PSP_MEMSIZE 1)
+    endif()
+    # XMB pictures: res/psp-art (your own, not part of the source) when it's
+    # there, else res/psp
+    set(PSP_ART "${PROJECT_SOURCE_DIR}/res/psp")
+    set(PSP_ANIM NULL)
+    if(EXISTS "${PROJECT_SOURCE_DIR}/res/psp-art/PIC1.PNG")
+        set(PSP_ART "${PROJECT_SOURCE_DIR}/res/psp-art")
+    endif()
+    if(EXISTS "${PROJECT_SOURCE_DIR}/res/psp-art/ICON1.PMF")
+        set(PSP_ANIM "${PROJECT_SOURCE_DIR}/res/psp-art/ICON1.PMF")
+    endif()
+    set(PSP_MUSIC NULL)
+    if(EXISTS "${PROJECT_SOURCE_DIR}/res/psp-art/SND0.AT3")
+        set(PSP_MUSIC "${PROJECT_SOURCE_DIR}/res/psp-art/SND0.AT3")
+    endif()
+    create_pbp_file(
+        TARGET ${EXECUTABLE}
+        TITLE "${PSP_TITLE}"
+        MEMSIZE ${PSP_MEMSIZE}
+        ICON_PATH "${PSP_ART}/ICON0.PNG"
+        BACKGROUND_PATH "${PSP_ART}/PIC1.PNG"
+        ANIM_PATH "${PSP_ANIM}"
+        MUSIC_PATH "${PSP_MUSIC}"
+        PREVIEW_PATH NULL
+        BUILD_PRX
+    )
 endif()
 
 re3_platform_target(${EXECUTABLE} INSTALL)

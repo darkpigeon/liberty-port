@@ -25,6 +25,9 @@ struct CRegisteredCorona
 	uint8 firstUpdate : 1;
 	uint8 drawStreak : 1;
 	uint8 sightClear : 1;
+#ifdef PSP
+	uint8 losBlocked : 1;	// (PSP: the line of sight test is done every 4th frame)
+#endif
 
 	bool renderReflection;
 	float heightAboveRoad;

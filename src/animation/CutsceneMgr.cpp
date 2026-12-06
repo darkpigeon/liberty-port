@@ -183,6 +183,11 @@ CCutsceneMgr::LoadCutsceneData(const char *szCutsceneName)
 
 	CStreaming::RemoveUnusedModelsInLoadedList();
 	CGame::DrasticTidyUpMemory(true);
+#ifdef PSP
+	// cutscene animations and models need a lot of memory at once
+	extern void pspMakeRoomForCutscene(int needKB);
+	pspMakeRoomForCutscene(8*1024);
+#endif
 
 	strcpy(ms_cutsceneName, szCutsceneName);
 	file = CFileMgr::OpenFile("ANIM\\CUTS.IMG", "rb");

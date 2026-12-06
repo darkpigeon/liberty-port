@@ -19,6 +19,9 @@
 #include "PointLights.h"
 #include "SpecialFX.h"
 #include "Shadows.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#endif
 
 #ifdef DEBUGMENU
 //SETTWEAKPATH("Shadows");
@@ -221,6 +224,10 @@ CShadows::StoreStaticShadow(uint32 nID, uint8 ShadowType, RwTexture *pTexture, C
 							int16 nIntensity, uint8 nRed, uint8 nGreen, uint8 nBlue,
 							float fZDistance, float fScale, float fDrawDistance, bool bTempShadow, float fUpDistance)
 {
+#ifdef PSP
+	// shadows=0: no light pools, blood, scorch marks or other ground decals
+	if(pspTune.shadows < 1) return;
+#endif
 	ASSERT(pPosn != NULL);
 
 	float fDistToCamSqr = (*pPosn - TheCamera.GetPosition()).MagnitudeSqr2D();
@@ -347,6 +354,10 @@ CShadows::StoreShadowToBeRendered(uint8 ShadowTexture, CVector *pPosn,
 								float fFrontX, float fFrontY, float fSideX, float fSideY,
 								int16 nIntensity, uint8 nRed, uint8 nGreen, uint8 nBlue)
 {
+#ifdef PSP
+	// shadows=0: no ground decals
+	if(pspTune.shadows < 1) return;
+#endif
 	ASSERT(pPosn != NULL);
 
 	switch ( ShadowTexture )
@@ -426,6 +437,10 @@ CShadows::StoreShadowToBeRendered(uint8 ShadowType, RwTexture *pTexture, CVector
 								int16 nIntensity, uint8 nRed, uint8 nGreen, uint8 nBlue,
 								float fZDistance, bool bDrawOnWater, float fScale)
 {
+#ifdef PSP
+	// shadows=0: no ground decals
+	if(pspTune.shadows < 1) return;
+#endif
 	ASSERT(pTexture != NULL);
 	ASSERT(pPosn != NULL);
 
@@ -453,6 +468,9 @@ CShadows::StoreShadowToBeRendered(uint8 ShadowType, RwTexture *pTexture, CVector
 void
 CShadows::StoreShadowForCar(CAutomobile *pCar)
 {
+#ifdef PSP
+	if(pspTune.shadows < 1) return;
+#endif
 	ASSERT(pCar != NULL);
 
 	if ( CTimeCycle::GetShadowStrength() != 0 )
@@ -521,6 +539,9 @@ CShadows::StoreCarLightShadow(CAutomobile *pCar, int32 nID, RwTexture *pTexture,
 							float fFrontX, float fFrontY, float fSideX, float fSideY, uint8 nRed, uint8 nGreen, uint8 nBlue,
 							float fMaxViewAngle)
 {
+#ifdef PSP
+	if(pspTune.shadows < 2) return;
+#endif
 	ASSERT(pCar != NULL);
 	ASSERT(pPosn != NULL);
 
@@ -564,6 +585,9 @@ void
 CShadows::StoreShadowForPed(CPed *pPed, float fDisplacementX, float fDisplacementY,
 							float fFrontX, float fFrontY, float fSideX, float fSideY)
 {
+#ifdef PSP
+	if(pspTune.shadows < 1 || pspTune.shadows < 2 && pPed != (CPed*)FindPlayerPed()) return;
+#endif
 	ASSERT(pPed != NULL);
 
 	if ( pPed->bIsVisible )
@@ -629,6 +653,9 @@ void
 CShadows::StoreShadowForPole(CEntity *pPole, float fOffsetX, float fOffsetY, float fOffsetZ,
 								float fPoleHeight, float fPoleWidth, uint32 nID)
 {
+#ifdef PSP
+	if(pspTune.shadows < 2) return;
+#endif
 	ASSERT(pPole != NULL);
 
 	if ( CTimeCycle::GetShadowStrength() != 0 )
@@ -1628,6 +1655,10 @@ CShadows::CalcPedShadowValues(CVector vecLightDir,
 void
 CShadows::RenderExtraPlayerShadows(void)
 {
+#ifdef PSP
+	// shadows=0: no light pools under the street lights
+	if(pspTune.shadows < 1) return;
+#endif
 #ifdef FIX_BUGS
 	if (CReplay::IsPlayingBack())
 		return;

@@ -35,6 +35,10 @@ C_PcSave::DeleteSlot(int32 slot)
 	sprintf(FileName, "%s%i.b", DefaultPCSaveFileName, slot + 1);
 	DeleteFile(FileName);
 	SlotSaveDate[slot][0] = '\0';
+#ifdef PSP
+	extern void pspSavedataDelete(int slot);
+	pspSavedataDelete(slot);
+#endif
 	return true;
 }
 
@@ -53,6 +57,13 @@ C_PcSave::SaveSlot(int32 slot)
 		if (GenericSave(file)) {
 			if (!!CFileMgr::CloseFile(file))
 				nErrorCode = SAVESTATUS_ERR_SAVE_CLOSE;
+#ifdef PSP
+			// copy it into the PSP's Saved Data Utility
+			extern void pspSavedataStore(int slot);
+			extern void pspSetLastSlot(int slot);
+			pspSavedataStore(slot);
+			pspSetLastSlot(slot);	// the game starts with it next time
+#endif
 			return true;
 		}
 

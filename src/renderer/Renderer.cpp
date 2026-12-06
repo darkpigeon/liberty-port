@@ -24,6 +24,12 @@
 #include "Frontend.h"
 #include "custompipes.h"
 #include "Debug.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+namespace rw { namespace psp { extern int32 worldDepthBias; } }
+int pspVisibleEntities;	// profiling (re3_log.txt)
+unsigned int pspSlowestEntityUs; int pspSlowestEntity;	// this frame (spike log)
+#endif
 
 bool gbShowPedRoadGroups;
 bool gbShowCarRoadGroups;
@@ -291,6 +297,10 @@ CRenderer::RenderRoads(void)
 	BACKFACE_CULLING_ON;
 	DeActivateDirectional();
 	SetAmbientColours();
+#ifdef PSP
+	// roads in front of the ground under them (16 bit depth buffer)
+	rw::psp::worldDepthBias = pspTune.roadDepthBias;
+#endif
 
 	for(i = 0; i < ms_nNoOfVisibleEntities; i++){
 		t = (CTreadable*)ms_aVisibleEntityPtrs[i];
@@ -312,6 +322,9 @@ CRenderer::RenderRoads(void)
 #endif
 		}
 	}
+#ifdef PSP
+	rw::psp::worldDepthBias = 0;
+#endif
 	POP_RENDERGROUP();
 }
 
@@ -352,8 +365,16 @@ CRenderer::RenderEverythingBarRoads(void)
 					RenderOneNonRoad(e);
 				}
 			}
-		}else
+		}else{
+#ifdef PSP
+			unsigned int t0 = pspTimeUs();
 			RenderOneNonRoad(e);
+			unsigned int dt = pspTimeUs() - t0;
+			if(dt > pspSlowestEntityUs){ pspSlowestEntityUs = dt; pspSlowestEntity = e->GetModelIndex(); }
+#else
+			RenderOneNonRoad(e);
+#endif
+		}
 	}
 	POP_RENDERGROUP();
 }
@@ -874,6 +895,17 @@ CRenderer::SetupEntityVisibility(CEntity *ent)
 		mi->m_alpha = 255;
 		return VIS_OFFSCREEN;
 	}else{
+#ifdef PSP
+		// no distance fade on the PSP (alpha blended world objects are
+		// expensive): draw it normally
+		if(mi->m_drawLast || ent->bDrawLast){
+			if(CVisibilityPlugins::InsertEntityIntoSortedList(ent, dist)){
+				ent->bDistanceFade = false;
+				return VIS_INVISIBLE;
+			}
+		}
+		return VIS_VISIBLE;
+#endif
 		CVisibilityPlugins::InsertEntityIntoSortedList(ent, dist);
 		ent->bDistanceFade = true;
 		return VIS_OFFSCREEN;	// Why this?
@@ -904,7 +936,13 @@ CRenderer::SetupBigBuildingVisibility(CEntity *ent)
 	// Find out whether to draw below near distance.
 	// This is only the case if there is a non-LOD which is either not
 	// loaded or not completely faded in yet.
+#ifdef PSP
+	// (LOD_DISTANCE shrinks with lod_scale, the detailed models' reach
+	// doesn't always: GetNearDistance is where the detailed model ends)
+	if(dist < mi->GetNearDistance()){
+#else
 	if(dist < mi->GetNearDistance() && dist < LOD_DISTANCE + STREAM_DISTANCE){
+#endif
 		// No non-LOD or non-LOD is completely visible.
 		if(nonLOD == nil ||
 		   nonLOD->GetRwObject() && nonLOD->m_alpha == 255)
@@ -961,9 +999,21 @@ CRenderer::SetupBigBuildingVisibility(CEntity *ent)
 	RpAtomic *rwobj = (RpAtomic*)ent->m_rwObject;
 	if(RpAtomicGetGeometry(a) != RpAtomicGetGeometry(rwobj))
 		RpAtomicSetGeometry(rwobj, RpAtomicGetGeometry(a), rpATOMICSAMEBOUNDINGSPHERE); // originally 5 (mistake?)
+#ifdef PSP
+	// no distance fade on the PSP
+	if (!ent->IsVisible() || !ent->GetIsOnScreenComplex())
+		return VIS_INVISIBLE;
+	if(mi->m_drawLast){
+		CVisibilityPlugins::InsertEntityIntoSortedList(ent, dist);
+		ent->bDistanceFade = false;
+		return VIS_INVISIBLE;
+	}
+	return VIS_VISIBLE;
+#else
 	if (ent->IsVisible() && ent->GetIsOnScreenComplex())
 		CVisibilityPlugins::InsertEntityIntoSortedList(ent, dist);
 	return VIS_INVISIBLE;
+#endif
 }
 
 void
@@ -993,6 +1043,9 @@ CRenderer::ConstructRenderList(void)
 	TestBigThings = 0;
 
 	ScanWorld();
+#ifdef PSP
+	pspVisibleEntities = ms_nNoOfVisibleEntities;
+#endif
 }
 
 void
@@ -1488,9 +1541,27 @@ CRenderer::ScanBigBuildingList(CPtrList &list)
 {
 	CPtrNode *node;
 	CEntity *ent;
+#ifdef PSP
+	// most of the city's low detail models are far beyond the far clip:
+	// reject those with a cheap 2D distance check
+	float rejectDist = RwCameraGetFarClipPlane(TheCamera.m_pRwCamera) + 300.0f;
+	float rejectSq = rejectDist*rejectDist;
+	float cx = ms_vecCameraPosition.x, cy = ms_vecCameraPosition.y;
+#endif
 
 	for(node = list.first; node; node = node->next){
 		ent = (CEntity*)node->item;
+#ifdef PSP
+		{
+			const CVector &p = ent->GetPosition();
+			float dx = p.x - cx, dy = p.y - cy;
+			if(dx*dx + dy*dy > rejectSq){
+				if(ent->m_rwObject)
+					ent->DeleteRwObject();
+				continue;
+			}
+		}
+#endif
 #ifndef MASTER
 		// all missing from game actually
 		TestedBigBuildings++;

@@ -597,6 +597,8 @@ void CPad::UpdateMouse()
 		PCTempMouseControllerState.WHEELUP = 1;
 	else if ( state.lZ < 0 )
 		PCTempMouseControllerState.WHEELDN = 1;
+#elif defined RW_PSP
+	// no mouse
 #else
 	if ( !PSGLOBAL(cursorIsInWindow) )
 		return;
@@ -1216,6 +1218,9 @@ void CPad::UpdatePads(void)
 	}
 	if (IsAffectedByController && (GetPad(0)->PCTempKeyState.CheckForInput() || GetPad(0)->PCTempMouseState.CheckForInput()))
 		IsAffectedByController = false;
+#endif
+#ifdef PSP
+	IsAffectedByController = true;	// the PSP has no keyboard or mouse: always show the pad's buttons
 #endif
 
 	if ( CReplay::IsPlayingBackFromFile() )

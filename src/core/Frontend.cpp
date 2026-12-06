@@ -144,6 +144,8 @@ int8 CMenuManager::m_PrefsIslandLoading = ISLAND_LOADING_HIGH;
 #ifdef GAMEPAD_MENU
 #ifdef __SWITCH__
 int8 CMenuManager::m_PrefsControllerType = CONTROLLER_NINTENDO_SWITCH;
+#elif defined(PSP)
+int8 CMenuManager::m_PrefsControllerType = CONTROLLER_DUALSHOCK3;	// PlayStation button icons
 #else
 int8 CMenuManager::m_PrefsControllerType = CONTROLLER_XBOXONE;
 #endif
@@ -155,7 +157,11 @@ int8 CMenuManager::m_DisplayControllerOnFoot;
 int8 CMenuManager::m_PrefsVsync = 1;
 int8 CMenuManager::m_PrefsVsyncDisp = 1;
 int8 CMenuManager::m_PrefsFrameLimiter = 0;
+#ifdef PSP
+int8 CMenuManager::m_PrefsSmoothAnims = 0;	// a frame per logical frame on the PSP: nothing to smooth
+#else
 int8 CMenuManager::m_PrefsSmoothAnims = 1;
+#endif
 
 // index of m_PrefsFrameLimiter, 0 is no limit
 const int32 frameLimits[] = { 0, 30, 60, 75, 90, 120, 144, 165, 240 };
@@ -997,7 +1003,16 @@ CMenuManager::DisplayHelperText()
 			int action = aScreens[m_nCurrScreen].m_aEntries[m_nCurrOption].m_Action;
 			if (action != MENUACTION_CHANGEMENU && action != MENUACTION_KEYBOARDCTRLS && action != MENUACTION_RESTOREDEF) {
 				CFont::SetColor(CRGBA(255, 255, 255, 255));
+#ifdef PSP
+				{
+					// "LEFT, RIGHT, MOUSEWHEEL TO ADJUST": the PSP has no mouse
+					static wchar adjust[40];
+					AsciiToUnicode("LEFT / RIGHT TO ADJUST", adjust);
+					CFont::PrintString(MENU_X_LEFT_ALIGNED(HELPER_TEXT_LEFT_MARGIN), SCREEN_SCALE_FROM_BOTTOM(HELPER_TEXT_BOTTOM_MARGIN), adjust);
+				}
+#else
 				CFont::PrintString(MENU_X_LEFT_ALIGNED(HELPER_TEXT_LEFT_MARGIN), SCREEN_SCALE_FROM_BOTTOM(HELPER_TEXT_BOTTOM_MARGIN), TheText.Get("FET_MIG"));
+#endif
 			}
 			break;
 		}
@@ -5128,7 +5143,9 @@ CMenuManager::ProcessButtonPresses(void)
 						ControlsManager.MakeControllerActionsBlank();
 						ControlsManager.InitDefaultControlConfiguration();
 						ControlsManager.InitDefaultControlConfigMouse(MousePointerStateHelper.GetMouseSetUp());
-#if !defined RW_GL3
+#if defined RW_PSP
+						ControlsManager.InitDefaultControlConfigJoyPad(17);	// the PSP's buttons (skel/psp/psp.cpp)
+#elif !defined RW_GL3
 						if (AllValidWinJoys.m_aJoys[JOYSTICK1].m_bInitialised) {
 							DIDEVCAPS devCaps;
 							devCaps.dwSize = sizeof(DIDEVCAPS);
@@ -6495,6 +6512,12 @@ CMenuManager::PrintMap(void)
 			fMapCenterX + fMapSize, fMapCenterY + fMapSize), CRGBA(255, 255, 255, FadeIn(255)));
 	}
 
+#ifdef PSP
+	{
+		extern void pspGpsDraw(void);
+		pspGpsDraw();	// GPS route on the pause map
+	}
+#endif
 	CRadar::DrawBlips();
 	static CVector2D mapCrosshair;
 

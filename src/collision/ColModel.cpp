@@ -51,19 +51,105 @@ CColModel::CalculateTrianglePlanes(void)
 {
 	PUSH_MEMID(MEMID_COLLISION);
 
+#ifdef PSP
+	// HACK: allocate space for one more element to stuff the link pointer into,
+	// and 16 bytes in front for the triangle grid pointer (a fixed place: the
+	// end of the array moves when numTriangles changes)
+	{
+		uint8 *base = (uint8*)RwMalloc(16 + sizeof(CColTrianglePlane) * (numTriangles+1));
+		*(CColGrid**)base = nil;
+		trianglePlanes = (CColTrianglePlane*)(base + 16);
+	}
+#else
 	// HACK: allocate space for one more element to stuff the link pointer into
 	trianglePlanes = (CColTrianglePlane*)RwMalloc(sizeof(CColTrianglePlane) * (numTriangles+1));
 	REGISTER_MEMPTR(&trianglePlanes);
+#endif
 	for(int i = 0; i < numTriangles; i++)
 		trianglePlanes[i].Set(vertices, triangles[i]);
+#ifdef PSP
+	*(CColGrid**)((uint8*)trianglePlanes - 16) = BuildGrid();
+#endif
 
 	POP_MEMID();
 }
 
+#ifdef PSP
+CColGrid*
+CColModel::BuildGrid(void)
+{
+	if(numTriangles < 48)
+		return nil;
+	float minx = boundingBox.min.x, miny = boundingBox.min.y;
+	float ex = boundingBox.max.x - minx, ey = boundingBox.max.y - miny;
+	float cell = Max(ex, ey)/COLGRID_MAX;
+	if(cell < 6.0f) cell = 6.0f;
+	int w = Min((int)(ex/cell) + 1, COLGRID_MAX), h = Min((int)(ey/cell) + 1, COLGRID_MAX);
+	if(w*h < 2)
+		return nil;
+	CColGrid *g = (CColGrid*)RwMalloc(sizeof(CColGrid) + numTriangles*sizeof(uint16));
+	if(g == nil)
+		return nil;
+	g->numCells = w*h;
+	g->numTris = numTriangles;
+	g->triangles = triangles;
+	uint8 *cellOf = (uint8*)RwMalloc(numTriangles);
+	if(cellOf == nil){
+		RwFree(g);
+		return nil;
+	}
+	int count[COLGRID_MAX*COLGRID_MAX];
+	for(int c = 0; c < w*h; c++){
+		count[c] = 0;
+		g->cellBox[c][0] = g->cellBox[c][1] = 1.0e30f;
+		g->cellBox[c][2] = g->cellBox[c][3] = -1.0e30f;
+	}
+	for(int i = 0; i < numTriangles; i++){
+		CVector a = vertices[triangles[i].a].Get();
+		CVector b = vertices[triangles[i].b].Get();
+		CVector c = vertices[triangles[i].c].Get();
+		float cx = (a.x + b.x + c.x)/3.0f, cy = (a.y + b.y + c.y)/3.0f;
+		int gx = Clamp((int)((cx - minx)/cell), 0, w-1);
+		int gy = Clamp((int)((cy - miny)/cell), 0, h-1);
+		int k = gy*w + gx;
+		cellOf[i] = k;
+		count[k]++;
+		float *bx = g->cellBox[k];
+		bx[0] = Min(bx[0], Min(a.x, Min(b.x, c.x)));
+		bx[1] = Min(bx[1], Min(a.y, Min(b.y, c.y)));
+		bx[2] = Max(bx[2], Max(a.x, Max(b.x, c.x)));
+		bx[3] = Max(bx[3], Max(a.y, Max(b.y, c.y)));
+	}
+	int pos = 0;
+	for(int c = 0; c < w*h; c++){
+		g->start[c] = pos;
+		pos += count[c];
+	}
+	g->start[w*h] = pos;
+	int fill[COLGRID_MAX*COLGRID_MAX];
+	for(int c = 0; c < w*h; c++)
+		fill[c] = g->start[c];
+	for(int i = 0; i < numTriangles; i++)
+		g->tris[fill[cellOf[i]]++] = i;
+	RwFree(cellOf);
+	return g;
+}
+#endif
+
 void
 CColModel::RemoveTrianglePlanes(void)
 {
+#ifdef PSP
+	if(trianglePlanes){
+		uint8 *base = (uint8*)trianglePlanes - 16;
+		CColGrid *g = *(CColGrid**)base;
+		if(g)
+			RwFree(g);
+		RwFree(base);
+	}
+#else
 	RwFree(trianglePlanes);
+#endif
 	trianglePlanes = nil;
 }
 

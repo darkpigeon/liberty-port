@@ -563,9 +563,34 @@ CRegisteredCorona::Update(void)
 	if(CCoronas::bFrameRenderedSinceUpdate && !registeredThisFrame)
 		alpha = 0;
 
+#ifdef PSP
+	// The line of sight test (buildings between the light and the camera)
+	// every 4th frame, the coronas in turn: the sun's line crosses half the
+	// map and was one of the most expensive things in a frame. For far
+	// lights only the first 300 m from the camera are checked.
+	bool blocked = false;
+	if(LOScheck){
+		if(CCoronas::SunBlockedByClouds && id == CCoronas::SUN_CORONA)
+			blocked = true;
+		else{
+			if(((CTimer::GetFrameCounter() + (uint32)((uintptr)this / sizeof(CRegisteredCorona))) & 3) == 0 || firstUpdate){
+				CVector cam = TheCamera.GetPosition();
+				CVector from = coors;
+				CVector d = from - cam;
+				float len = d.Magnitude();
+				if(len > 300.0f)
+					from = cam + d*(300.0f/len);
+				losBlocked = !CWorld::GetIsLineOfSightClear(from, cam, true, false, false, false, false, false);
+			}
+			blocked = losBlocked;
+		}
+	}
+	if(blocked){
+#else
 	if(LOScheck &&
 	   (CCoronas::SunBlockedByClouds && id == CCoronas::SUN_CORONA ||
 	    !CWorld::GetIsLineOfSightClear(coors, TheCamera.GetPosition(), true, false, false, false, false, false))){
+#endif
 		// Corona is blocked, fade out
 		fadeAlpha = Max(fadeAlpha - 15.0f*CTimer::GetTimeStep(), 0.0f);
 	}else if(offScreen){

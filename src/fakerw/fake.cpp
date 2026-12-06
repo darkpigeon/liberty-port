@@ -573,7 +573,9 @@ RwBool RwEngineOpen(RwEngineOpenParams *initParams) {
 	return Engine::open(&openParams);
 }
 RwBool RwEngineStart(void) {
+#ifndef RW_PSP
 	rw::d3d::isP8supported = false;
+#endif
 	return Engine::start();
 }
 RwBool RwEngineStop(void) { Engine::stop(); return true; }

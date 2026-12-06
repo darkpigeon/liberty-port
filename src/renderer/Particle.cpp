@@ -13,6 +13,9 @@
 #include "AudioScriptObject.h"
 #include "ParticleObject.h"
 #include "Particle.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#endif
 #include "soundlist.h"
 #include "Physical.h"
 #include "debugmenu.h"
@@ -814,6 +817,16 @@ CParticle *CParticle::AddParticle(tParticleType type, CVector const &vecPos, CVe
 {
 	if ( CTimer::GetIsPaused() )
 		return NULL;
+
+#ifdef PSP
+	// reduced particles (particles=0 in psp_settings.txt): only every other one gets created
+	if ( !pspTune.particles )
+	{
+		static uint32 nPspParticleCount;
+		if ( (nPspParticleCount++) & 1 )
+			return nil;
+	}
+#endif
 
 #ifdef PC_PARTICLE
 	if ( ( type == PARTICLE_ENGINE_SMOKE

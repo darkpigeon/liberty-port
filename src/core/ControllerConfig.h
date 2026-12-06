@@ -110,6 +110,16 @@ struct GlfwJoyState {
 	uint8 numButtons;
 	uint8* buttons;
 };
+#elif defined RW_PSP
+// the PSP controller, filled in by CapturePad (skel/psp/psp.cpp) like a GLFW gamepad
+struct JoyState {
+	int8 id;
+	bool isGamepad;
+	uint8 numButtons;
+	uint8 buttons[MAX_BUTTONS];
+	bool mappedButtons[MAX_BUTTONS];
+};
+typedef JoyState GlfwJoyState;
 #endif
 
 class CControllerConfigManager
@@ -128,7 +138,7 @@ public:
 	};
 
 	bool                  m_bFirstCapture;
-#if defined RW_GL3
+#if defined RW_GL3 || defined RW_PSP
 	GlfwJoyState           m_OldState;
 	GlfwJoyState           m_NewState;
 #else
@@ -218,7 +228,7 @@ public:
 	void  ResetSettingOrder                   (e_ControllerAction action);
 };
 
-#ifndef RW_GL3
+#if !defined RW_GL3 && !defined RW_PSP
 VALIDATE_SIZE(CControllerConfigManager, 0x143C);
 #endif
 

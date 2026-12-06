@@ -739,8 +739,18 @@ void CRunningScript::Process()
 	if (m_bMissionFlag && CTheScripts::FailCurrentMission == 1 && m_nStackPointer == 1)
 		SetIP(m_anStack[--m_nStackPointer]);
 	if (CTimer::GetTimeInMilliseconds() >= m_nWakeTime){
+#ifdef PSP
+		// the GPS goes to the blips of the mission being played (its code is
+		// loaded after the main script), not to those of the side scripts
+		extern bool pspScriptInMission;
+		pspScriptInMission = m_nIp >= SIZE_MAIN_SCRIPT;
 		while (!ProcessOneCommand())
 			;
+		pspScriptInMission = false;
+#else
+		while (!ProcessOneCommand())
+			;
+#endif
 		return;
 	}
 	if (!m_bSkipWakeTime)
@@ -756,11 +766,24 @@ void CRunningScript::Process()
 		CMessages::BriefMessages[0].m_nStartTime = 0;
 }
 
+#ifdef PSP
+int pspScriptTrace;	// >0: log the next commands of all scripts (stuck fade diagnostics)
+#endif
+
 int8 CRunningScript::ProcessOneCommand()
 {
 	int8 retval = -1;
 	++CTheScripts::CommandsExecuted;
+#ifdef PSP
+	uint32 traceIp = m_nIp;
+#endif
 	int32 command = (uint16)CTheScripts::Read2BytesFromScript(&m_nIp);
+#ifdef PSP
+	if(pspScriptTrace > 0 && m_bIsMissionScript && m_bMissionFlag){
+		pspScriptTrace--;
+		debug("SCRIPT %.8s ip %u cmd %04x\n", m_abScriptName, traceIp, command);
+	}
+#endif
 	m_bNotFlag = (command & 0x8000);
 	command &= 0x7FFF;
 #ifdef USE_ADVANCED_SCRIPT_DEBUG_OUTPUT

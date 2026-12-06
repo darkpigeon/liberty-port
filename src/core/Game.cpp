@@ -982,6 +982,10 @@ void CGame::InitialiseWhenRestarting(void)
 	{
 		if ( GenericLoad() == true )
 		{
+#ifdef PSP
+			extern void pspSetLastSlot(int slot);
+			pspSetLastSlot(FrontEndMenuManager.m_nCurrSaveSlot);	// the game starts with it next time
+#endif
 			DMAudio.ResetTimers(CTimer::GetTimeInMilliseconds());
 			CTrain::InitTrains();
 			CPlane::InitPlanes();

@@ -338,7 +338,7 @@ cAudioManager::ResetTimers(uint32 time)
 		SampleManager.SetEffectsFadeVolume(0);
 		SampleManager.SetMusicFadeVolume(0);
 		MusicManager.ResetMusicAfterReload();
-#ifdef AUDIO_OAL
+#if defined(AUDIO_OAL) || defined(AUDIO_PSP)
 		SampleManager.Service();
 #endif
 	}

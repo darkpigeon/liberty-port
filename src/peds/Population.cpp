@@ -4,6 +4,9 @@
 #include "General.h"
 #include "World.h"
 #include "Population.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#endif
 #include "CopPed.h"
 #include "Wanted.h"
 #include "FileMgr.h"
@@ -597,8 +600,16 @@ CPopulation::AddToPopulation(float minDist, float maxDist, float minDistOffScree
 		}
 	}
 	// Yeah, float
-	float maxPossiblePedsForArea = (zoneInfo.pedDensity + zoneInfo.carDensity) * playerInfo->m_fRoadDensity * PedDensityMultiplier * CIniFile::PedNumberMultiplier;
+	float maxPossiblePedsForArea = (zoneInfo.pedDensity + zoneInfo.carDensity) * playerInfo->m_fRoadDensity * PedDensityMultiplier * CIniFile::PedNumberMultiplier
+#ifdef PSP
+		* pspTune.pedDensity * pspDynDensity	// ped_density, auto quality
+#endif
+		;
 	maxPossiblePedsForArea = Min(maxPossiblePedsForArea, MaxNumberOfPedsInUse);
+#ifdef PSP
+	extern float pspPedsWanted;
+	pspPedsWanted = maxPossiblePedsForArea;
+#endif
 
 	if (ms_nTotalPeds < maxPossiblePedsForArea || addCop) {
 		int decisionThreshold = CGeneral::GetRandomNumberInRange(0, 1000);

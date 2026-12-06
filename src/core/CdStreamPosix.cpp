@@ -4,14 +4,25 @@
 #include <signal.h>
 #include <pthread.h>
 #include <semaphore.h>
+#ifdef PSP
+#include <pspthreadman.h>
+#include <pspfpu.h>
+#endif
+#ifndef SEM_FAILED
+#define SEM_FAILED ((sem_t*)0)
+#endif
 #include <sys/types.h>
 #include <unistd.h>
 #include <sys/time.h>
+#ifndef PSP
 #include <sys/statvfs.h>
+#endif
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <fcntl.h>
+#ifndef PSP
 #include <sys/resource.h>
+#endif
 #include <stdarg.h>
 #include <limits.h>
 
@@ -211,9 +222,15 @@ CdStreamInitThread(void)
 void
 CdStreamInit(int32 numChannels)
 {
+#ifdef PSP
+	struct { uint32 f_bsize; } fsInfo;
+	fsInfo.f_bsize = 64;	// statvfs isn't available on the PSP
+	if(0)
+#else
 	struct statvfs fsInfo;
 
 	if((statvfs("models/gta3.img", &fsInfo)) < 0)
+#endif
 	{
 		CDTRACE("can't get filesystem info");
 		ASSERT(0);
@@ -462,6 +479,13 @@ RemoveFirstInQueue(Queue *queue)
 void *CdStreamThread(void *param)
 {
 	debug("Created cdstream thread\n");
+#ifdef PSP
+	// The PSP scheduler never time-slices: this thread must outrank the main
+	// thread (0x20), or the game's polling loops starve it and loading hangs.
+	// It spends nearly all its time blocked on the semaphore or the memory stick.
+	sceKernelChangeThreadPriority(0, 0x18);
+	pspFpuSetEnable(0);
+#endif
 
 #ifndef ONE_THREAD_PER_CHANNEL
 	while (gCdStreamThreadStatus != 2) {
@@ -506,7 +530,28 @@ void *CdStreamThread(void *param)
 			ASSERT(pChannel->pBuffer != nil );
 
 			lseek(pChannel->hFile, (size_t)pChannel->nSectorOffset * (size_t)CDSTREAM_SECTOR_SIZE, SEEK_SET);
+#ifdef PSP
+			ssize_t want = pChannel->nSectorsToRead * CDSTREAM_SECTOR_SIZE;
+			ssize_t got = read(pChannel->hFile, pChannel->pBuffer, want);
+			if (got != want && want > 0) {
+				// after sleep mode the PSP's open files are dead: open the image again
+				for (int i = 0; i < gNumImages; i++)
+					if (gImgFiles[i] - 1 == pChannel->hFile) {
+						close(pChannel->hFile);
+						int fd = open(gImgNames[i], _gdwCdStreamFlags);
+						gImgFiles[i] = fd + 1;
+						pChannel->hFile = fd;
+						if (fd >= 0) {
+							lseek(fd, (size_t)pChannel->nSectorOffset * (size_t)CDSTREAM_SECTOR_SIZE, SEEK_SET);
+							got = read(fd, pChannel->pBuffer, want);
+						}
+						break;
+					}
+			}
+			if (got < 0) {
+#else
 			if (read(pChannel->hFile, pChannel->pBuffer, pChannel->nSectorsToRead * CDSTREAM_SECTOR_SIZE) == -1) {
+#endif
 				// pChannel->nSectorsToRead == 0 at this point means we wanted to flush channel
 				// STREAM_WAITING is a little hack to make CStreaming not process this data
 				pChannel->nStatus = pChannel->nSectorsToRead == 0 ? STREAM_WAITING : STREAM_ERROR;

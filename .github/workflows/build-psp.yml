@@ -1,0 +1,44 @@
+name: Build PSP EBOOT
+
+on:
+  push:
+    branches: [psp]
+  pull_request:
+    branches: [psp]
+  workflow_dispatch:
+
+jobs:
+  eboot:
+    runs-on: ubuntu-latest
+    container: pspdev/pspdev:latest
+    steps:
+      - name: Tools
+        run: apk add --no-cache cmake ninja git
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          psp-cmake -S . -B build-psp -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-psp
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EBOOT
+          path: build-psp/src/EBOOT.PBP
+
+  pspconv:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          cmake -S utils/pspconv -B build-pspconv -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-pspconv --config Release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pspconv-${{ matrix.os }}
+          path: |
+            build-pspconv/pspconv
+            build-pspconv/Release/pspconv.exe
+          if-no-files-found: ignore
