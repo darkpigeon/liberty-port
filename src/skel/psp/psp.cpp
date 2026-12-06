@@ -505,8 +505,6 @@ static const char *tuneHelp =
 	"# colour_filter: the time-of-day colour grading: 2 = LCS-like (PS2 brightness,\n"
 	"#   default), 3 = exactly the PS2 version's filter (stronger tint), 1 = PC, 0 = off\n"
 	"# motion_blur: 1 = trails when driving fast, like LCS (default), 2 = stronger, 0 = off\n"
-	"# malibu_crowd: 1 = every dancer in the Malibu is drawn (as in the PC game), 0 = every\n"
-	"#   second one hidden outside missions (faster in the club)\n"
 	"# chase_sounds: 1 = lighter sounds while a police or emergency siren is near (less\n"
 	"#   for the CPU and memory stick): only the nearest siren, no other traffic's engines,\n"
 	"#   footsteps, people's voices (but the 3 nearest cops') or background loops; your\n"
@@ -592,7 +590,6 @@ pspLoadTune(void)
 			else if(strcmp(key, "sfx_adpcm") == 0) pspTune.sfxAdpcm = (int)val != 0;
 			else if(strcmp(key, "ram_counter") == 0) pspTune.ramCounter = (int)val != 0;
 			else if(strcmp(key, "music_buffer_ms") == 0) pspTune.musicBufferMs = Clamp((int)val, 500, 3000);
-			else if(strcmp(key, "malibu_crowd") == 0) pspTune.malibuThin = (int)val == 0;
 			else if(strcmp(key, "ground_fix") == 0) pspTune.groundFix = val <= 0.0f ? 0.0f : Clamp(val, 1.0f, 50.0f);
 			else if(strcmp(key, "road_bias") == 0) pspTune.roadDepthBias = Clamp((int)val, 0, 32);
 			else if(strcmp(key, "decal_bias") == 0) pspTune.decalDepthBias = Clamp((int)val, 0, 32);
@@ -676,14 +673,14 @@ pspLoadTune(void)
 			fprintf(f, "draw_distance=%d\nlod_scale=%.2f\nped_density=%.2f\ncar_density=%.2f\n"
 				"shadows=%d\nparticles=%d\ndetail_water=%d\nshow_fps=%d\ncar_reflections=%d\nground_fix=%.1f\n"
 				"audio=%d\nmusic=%d\nsfx_cache_kb=%d\nnear_clip=%.2f\nroad_bias=%d\ndecal_bias=%d\naudio_rate=%d\n"
-				"auto_quality=%d\nmin_draw_distance=%d\nfps_target=%d\nfast_hud=%d\ncolour_filter=%d\nmotion_blur=%d\ncrash_log=%d\nsfx_adpcm=%d\nram_counter=%d\nmusic_buffer_ms=%d\nmalibu_crowd=%d\nsettings_version=%d\n",
+				"auto_quality=%d\nmin_draw_distance=%d\nfps_target=%d\nfast_hud=%d\ncolour_filter=%d\nmotion_blur=%d\ncrash_log=%d\nsfx_adpcm=%d\nram_counter=%d\nmusic_buffer_ms=%d\nsettings_version=%d\n",
 				(int)pspTune.drawDistance, pspTune.lodScale, pspTune.pedDensity, pspTune.carDensity,
 				pspTune.shadows, pspTune.particles, pspTune.detailWater, pspTune.showFps,
 				pspTune.carReflections, pspTune.groundFix,
 				pspTune.audio, pspTune.music, pspTune.sfxCacheKB, pspTune.nearClip,
 				pspTune.roadDepthBias, pspTune.decalDepthBias, pspTune.audioRate,
 				pspTune.autoQuality, (int)pspTune.minDrawDistance, pspTune.fpsTarget, pspTune.halfRateHud,
-				pspTune.colourFilter, pspTune.motionBlur, pspCrashLog, pspTune.sfxAdpcm, pspTune.ramCounter, pspTune.musicBufferMs, pspTune.malibuThin ? 0 : 1, SETTINGS_VERSION);
+				pspTune.colourFilter, pspTune.motionBlur, pspCrashLog, pspTune.sfxAdpcm, pspTune.ramCounter, pspTune.musicBufferMs, SETTINGS_VERSION);
 			if(pspHeapLimitKB)
 				fprintf(f, "heap_limit_kb=%d\n", pspHeapLimitKB);
 			if(!pspVectorUnit)

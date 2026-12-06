@@ -33,21 +33,46 @@ jobs:
           name: ${{ matrix.name }}
           path: build-psp/src/EBOOT.PBP
 
-  pspconv:
-    strategy:
-      matrix:
-        os: [ubuntu-latest, windows-2022]
-    runs-on: ${{ matrix.os }}
+  # the converter for Windows: GTA3PSPConverter.exe (window), pspconv.exe
+  # (command line) and the gamefiles folder they add to the game
+  converter-windows:
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - name: Build
         run: |
-          cmake -S utils/pspconv -B build-pspconv -DCMAKE_BUILD_TYPE=Release
-          cmake --build build-pspconv --config Release
+          cmake -S utils/pspconv -B build-conv -A x64
+          cmake --build build-conv --config Release
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item build-conv/Release/GTA3PSPConverter.exe, build-conv/Release/pspconv.exe out/
+          Copy-Item -Recurse gamefiles out/gamefiles
       - uses: actions/upload-artifact@v4
         with:
-          name: pspconv-${{ matrix.os }}
-          path: |
-            build-pspconv/pspconv
-            build-pspconv/Release/pspconv.exe
-          if-no-files-found: ignore
+          name: GTA3PSPConverter-windows
+          path: out/
+
+  # the command line converter for Linux, with the gamefiles folder
+  converter-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          cmake -S utils/pspconv -B build-conv -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-conv -j 4
+          mkdir out && cp build-conv/pspconv out/ && cp -r gamefiles out/gamefiles
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pspconv-linux
+          path: out/
+
+  # the converter on a pretend game folder (tools/tests/converter)
+  converter-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Converter
+        run: sh tools/tests/converter/run.sh

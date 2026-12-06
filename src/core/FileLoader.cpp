@@ -213,12 +213,32 @@ CFileLoader::LoadCollisionFile(const char *filename)
 	fd = CFileMgr::OpenFile(filename, "rb");
 
 	while(CFileMgr::Read(fd, (char*)&header, sizeof(header))){
+#ifdef PSP
+		assert(header.ident == 'LLOC' || header.ident == 'CLOC');
+#else
 		assert(header.ident == 'LLOC');
+#endif
 		CFileMgr::Read(fd, (char*)work_buff, header.size);
 		memcpy(modelname, work_buff, 24);
 
 		mi = CModelInfo::GetModelInfo(modelname, nil);
 		if(mi){
+#ifdef PSP
+			// "COLC": made compact by the converter (utils/pspconv/colconv.h)
+			if(mi->GetColModel()){
+				if(header.ident == 'CLOC')
+					LoadCollisionModelCompact(work_buff+24, *mi->GetColModel(), modelname);
+				else
+					LoadCollisionModel(work_buff+24, *mi->GetColModel(), modelname);
+			}else{
+				CColModel *model = new CColModel;
+				if(header.ident == 'CLOC')
+					LoadCollisionModelCompact(work_buff+24, *model, modelname);
+				else
+					LoadCollisionModel(work_buff+24, *model, modelname);
+				mi->SetColModel(model, true);
+			}
+#else
 			if(mi->GetColModel()){
 				LoadCollisionModel(work_buff+24, *mi->GetColModel(), modelname);
 			}else{
@@ -226,6 +246,7 @@ CFileLoader::LoadCollisionFile(const char *filename)
 				LoadCollisionModel(work_buff+24, *model, modelname);
 				mi->SetColModel(model, true);
 			}
+#endif
 		}else{
 			debug("colmodel %s can't find a modelinfo\n", modelname);
 		}
@@ -235,6 +256,85 @@ CFileLoader::LoadCollisionFile(const char *filename)
 
 	POP_MEMID();
 }
+
+#ifdef PSP
+// "COLC", the converter's (utils/pspconv/colconv.h): vertices already 16-bit
+// fixed point (x128) and triangles already 16-bit indices, so with
+// COMPRESSED_COL_VECTORS both are copied as they are; no lines. The same
+// collision as LoadCollisionModel makes from the PC file, about half the
+// file to read and none of the converting. (From the reVC PSP port.)
+void
+CFileLoader::LoadCollisionModelCompact(uint8 *buf, CColModel &model, char *modelname)
+{
+	int i;
+
+	model.boundingSphere.radius = *(float*)(buf);
+	model.boundingSphere.center.x = *(float*)(buf+4);
+	model.boundingSphere.center.y = *(float*)(buf+8);
+	model.boundingSphere.center.z = *(float*)(buf+12);
+	model.boundingBox.min.x = *(float*)(buf+16);
+	model.boundingBox.min.y = *(float*)(buf+20);
+	model.boundingBox.min.z = *(float*)(buf+24);
+	model.boundingBox.max.x = *(float*)(buf+28);
+	model.boundingBox.max.y = *(float*)(buf+32);
+	model.boundingBox.max.z = *(float*)(buf+36);
+	model.numSpheres = *(int16*)(buf+40);
+	buf += 44;
+	if(model.numSpheres > 0){
+		model.spheres = (CColSphere*)RwMalloc(model.numSpheres*sizeof(CColSphere));
+		REGISTER_MEMPTR(&model.spheres);
+		for(i = 0; i < model.numSpheres; i++){
+			model.spheres[i].Set(*(float*)buf, *(CVector*)(buf+4), buf[16], buf[17]);
+			buf += 20;
+		}
+	}else
+		model.spheres = nil;
+
+	buf += 4;	// (numLines: 0)
+	model.numLines = 0;
+	model.lines = nil;
+
+	model.numBoxes = *(int16*)buf;
+	buf += 4;
+	if(model.numBoxes > 0){
+		model.boxes = (CColBox*)RwMalloc(model.numBoxes*sizeof(CColBox));
+		REGISTER_MEMPTR(&model.boxes);
+		for(i = 0; i < model.numBoxes; i++){
+			model.boxes[i].Set(*(CVector*)buf, *(CVector*)(buf+12), buf[24], buf[25]);
+			buf += 28;
+		}
+	}else
+		model.boxes = nil;
+
+	int32 numVertices = *(int32*)buf;
+	buf += 4;
+	if(numVertices > 0){
+		model.vertices = (CompressedVector*)RwMalloc(numVertices*sizeof(CompressedVector));
+		REGISTER_MEMPTR(&model.vertices);
+#ifdef COMPRESSED_COL_VECTORS
+		memcpy(model.vertices, buf, numVertices*6);
+#else
+		for(i = 0; i < numVertices; i++)
+			model.vertices[i].Set(*(int16*)(buf+i*6)/128.0f, *(int16*)(buf+i*6+2)/128.0f, *(int16*)(buf+i*6+4)/128.0f);
+#endif
+	}else
+		model.vertices = nil;
+	buf += (numVertices*6 + 3) & ~3;
+
+	model.numTriangles = *(int32*)buf;
+	buf += 4;
+	if(model.numTriangles > 0){
+		model.triangles = (CColTriangle*)RwMalloc(model.numTriangles*sizeof(CColTriangle));
+		REGISTER_MEMPTR(&model.triangles);
+		if(sizeof(CColTriangle) == 8)
+			memcpy(model.triangles, buf, model.numTriangles*8);	// (a, b, c, surface; the piece in its padding)
+		else
+			for(i = 0; i < model.numTriangles; i++)
+				model.triangles[i].Set(model.vertices, *(uint16*)(buf+i*8), *(uint16*)(buf+i*8+2), *(uint16*)(buf+i*8+4), buf[i*8+6], buf[i*8+7]);
+	}else
+		model.triangles = nil;
+}
+#endif
 
 void
 CFileLoader::LoadCollisionModel(uint8 *buf, CColModel &model, char *modelname)

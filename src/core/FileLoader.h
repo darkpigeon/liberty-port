@@ -10,6 +10,9 @@ public:
 	static RwTexDictionary *LoadTexDictionary(const char *filename);
 	static void LoadCollisionFile(const char *filename);
 	static void LoadCollisionModel(uint8 *buf, struct CColModel &model, char *name);
+#ifdef PSP
+	static void LoadCollisionModelCompact(uint8 *buf, struct CColModel &model, char *name);	// ("COLC": the converter's, colconv.h)
+#endif
 	static void LoadModelFile(const char *filename);
 	static RpAtomic *FindRelatedModelInfoCB(RpAtomic *atomic, void *data);
 	static void LoadClumpFile(const char *filename);

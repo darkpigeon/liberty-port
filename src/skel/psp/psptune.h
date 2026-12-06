@@ -34,7 +34,7 @@ struct PspTune
 	int ramCounter;		// 1: memory in use at the top left of the screen
 	int musicBufferMs;	// decoded music/speech each stream keeps ahead (memory: 64 KB a second at 16 kHz)
 	int batchDiscOrder;	// testing aid: 1 = batch loads in disc order (the old way), 0 = biggest file first
-	int malibuThin;		// malibu_crowd=0: every second dancer in the Malibu hidden (outside missions); 0 = all drawn
+	int malibuThin;		// (unused in GTA III: the reVC port's Malibu crowd setting)
 };
 
 extern PspTune pspTune;

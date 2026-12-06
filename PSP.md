@@ -20,53 +20,102 @@ fork's code. See [Credits](#credits).
 ## What you need
 
 - A PSP-2000, PSP-3000, PSP Go or PSP Street (E1000) that runs homebrew (custom
-  firmware such as ARK-4, PRO or ME). The PSP-1000 (32 MB) needs the `lite`
-  build and lite data, and is less likely to run well.
-- Your GTA III PC folder.
-- `EBOOT.PBP` and `pspconv` (from the GitHub Actions artifacts, or built
-  yourself, see [Building](#building)). The `EBOOT` artifact is for the
-  PSP-2000/3000/Go/Street, `EBOOT-PSP1000` for the PSP-1000 (use it with data
-  converted with `pspconv ... lite`).
-- About 350 MB free on the Memory Stick, or about 1.2 GB with radio and speech.
+  firmware such as ARK-4, PRO or ME). The PSP-1000 (32 MB) needs the
+  `EBOOT-PSP1000` build and is less likely to run well.
+- Your GTA III PC folder. It is only read; the converter never changes it.
+- `EBOOT.PBP` and the converter, from the GitHub Actions artifacts or built
+  yourself (see [Building](#building)):
+  - `EBOOT` is for the PSP-2000/3000/Go/Street, `EBOOT-PSP1000` for the PSP-1000;
+  - `GTA3PSPConverter-windows` has `GTA3PSPConverter.exe` (a window),
+    `pspconv.exe` (command line) and the `gamefiles` folder they need next to
+    them; `pspconv-linux` is the command line version for Linux.
+- About 250 MB free on the Memory Stick, or about 1.2 GB with radio and speech.
 
-## Setting it up
+## Converting the game
 
-1. **Make a working copy** of your GTA III folder, for example `C:\GTA3-PSP`.
-   Everything below happens in the copy.
-2. **Add the re3 files:** copy everything in this repository's `gamefiles`
-   folder into the copy and overwrite (menu texts, button pictures, fonts).
-3. **Convert the data** with pspconv:
-   ```
-   pspconv "C:\GTA3-PSP" "C:\GTA3-PSP-out"
-   ```
-   It writes PSP versions of `models\gta3.img` and `gta3.dir` and of every
-   loose `.txd` in `models`, `models\generic` and `txd`. Textures are shrunk
-   (128 px for the world), turned into 4 or 8 bit palettes and swizzled the way
-   the GE reads them fastest. A third word changes the output:
-   `low` (world textures with 16 colours, half the texture memory),
-   `lite` (PSP-1000) or a number (world texture size, for example `64`).
-4. **Make the game folder** on the Memory Stick, for example
-   `PSP/GAME/GTA3/`, and put in it:
-   - `EBOOT.PBP`;
-   - from `C:\GTA3-PSP`: `anim`, `data`, `models`, `TEXT`;
-   - from `C:\GTA3-PSP-out`: `models` and `txd`, overwriting. The converted
-     `gta3.img`, `gta3.dir` and `.txd` files must replace the PC ones;
-   - optional, for sound, an `AUDIO` folder: `SFX.RAW` and `SFX.SDT` for
-     sound effects only, or the whole PC `audio` folder for radio, cutscene
-     music and mission speech too.
+The converter makes, from your GTA III folder, either a **game folder** to copy
+to `PSP/GAME/` or an **ISO or CSO** disc image to put in `ISO/`. It:
 
-   Leave out `movies` and `mp3`.
+- turns every texture (loose `.txd` files and the ones in `gta3.img`) into the
+  GE's format: shrunk to the size you choose, 4 or 8 bit palettes, swizzled.
+  Fonts, menus, loading screens, the radar map and weapons are shrunk at most
+  2x so they stay readable;
+- makes the models (`.dff`) ready for the GE (vertex buffers and, for people,
+  skinning batches the PSP draws directly), so they load faster and take
+  less memory;
+- makes the collision files (`models/coll/*.col`) compact (16-bit vertices),
+  about half their size;
+- rebuilds `models/gta3.img` (and `anim/cuts.img`, and any other `.img`) with
+  those files;
+- with sound, makes `AUDIO/SFX.ADP`: the sound effects already in the 4-bit
+  ADPCM the game keeps them in (a quarter of `SFX.RAW`, nothing to encode
+  while loading);
+- copies the rest the game reads (`anim`, `data`, `models`, `TEXT`, `txd`) with
+  this repository's `gamefiles` over it (menu texts, button pictures, fonts).
+
+`main.scm` and the animations are copied as they are: the converter changes no
+script.
+
+### With the window (Windows)
+
+Start `GTA3PSPConverter.exe` (keep the `gamefiles` folder next to it):
+
+1. **Your GTA III folder**: Browse to the folder with `gta3.exe`.
+2. **Output**: a game folder, an ISO file or a CSO file (compressed ISO).
+   For an ISO or CSO also choose the `EBOOT.PBP` that goes in (the one for
+   your PSP model; one next to the converter is picked up by itself).
+3. **PSP model**: PSP-2000/3000/Go/Street or PSP-1000.
+4. **Texture size**: original, 2x smaller (default) or 4x smaller. **World
+   textures with 16 colours** halves their memory (people, vehicles and
+   weapons keep 256).
+5. **Sound**: none, sound effects only, or everything (radio, cutscene music,
+   speech: about 1 GB).
+6. **Models ready for the PSP** (on by default; needs this branch's EBOOT).
+
+Press **Convert** and wait for "Done" in the log.
+
+### From the command line (Windows or Linux)
+
+```
+pspconv <GTA III folder> <output folder> [lite] [low] [options]
+pspconv <GTA III folder> <gta3.iso or gta3.cso> --eboot <EBOOT.PBP> [lite] [low] [options]
+
+  lite                 for the PSP-1000
+  low                  world textures with 16 colours
+  --size original|half|quarter   texture size (default: half)
+  --audio none|sfx|all           sound (default: none)
+  --no-native-models   leave the models in the PC format
+  --extras <folder>    the gamefiles folder (default: next to pspconv);
+                       --extras none to leave it out
+  --iso, --cso         the image's kind whatever the output's name ends with
+```
+
+For example `pspconv "C:\Games\GTA3" "D:\GTA3" --audio all`, or
+`pspconv ~/gta3 gta3.cso --eboot EBOOT.PBP low --audio sfx`.
+
+### On the PSP
+
+**Game folder:** copy the output folder's contents and `EBOOT.PBP` into a
+folder in `PSP/GAME/` on the Memory Stick, for example `PSP/GAME/GTA3/`:
 
 ```
 PSP/GAME/GTA3/
     EBOOT.PBP
     anim/
-    AUDIO/          (optional)
+    AUDIO/          (with sound)
     data/
-    models/         (converted gta3.img, gta3.dir and .txd files)
+    models/
     TEXT/
-    txd/            (converted)
+    txd/
 ```
+
+**ISO or CSO:** put the file in `ISO/` on the Memory Stick and start it from
+Game > Memory Stick with a CFW that starts ISOs. The PSP-2000/3000/Go build
+needs the extra memory, which a CFW only gives an ISO when asked: turn on
+"Use Extra Memory" (ARK-4) or "Force High Memory Layout" (PRO). Started from
+an ISO, the game keeps `psp_settings.txt`, `re3_log.txt` and its menu settings
+in `PSP/SAVEDATA/RE3000001SYS` ("Settings and log" in Saved Data), since the
+disc can't be written.
 
 Start it from the XMB with plugins off. The game sets the CPU to 333 MHz
 itself.
@@ -123,8 +172,9 @@ and a car spawner.
 
 ## Settings (`psp_settings.txt`)
 
-The game writes `psp_settings.txt` next to `EBOOT.PBP` on its first start. Edit
-it on the PC (or delete it for the defaults) and start the game again.
+The game writes `psp_settings.txt` next to `EBOOT.PBP` (from an ISO: in
+`PSP/SAVEDATA/RE3000001SYS`) on its first start. Edit it on the PC (or delete
+it for the defaults) and start the game again.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -148,6 +198,14 @@ it on the PC (or delete it for the defaults) and start the game again.
 | `sfx_cache_kb` | 3072 | Memory for sound effects. |
 | `near_clip` | 1.25 | Camera near plane in metres (higher = less flicker far away). |
 | `road_bias`, `decal_bias` | 6, 3 | Keep distant roads and ground decals from flickering (0 = off). |
+| `sfx_adpcm` | 1 (PSP-1000), 0 | 1 = sound effects and speech kept as 4-bit ADPCM: a quarter of the memory. Read from `SFX.ADP` when the converter made it. |
+| `music_buffer_ms` | 1000 (500 on the PSP-1000) | How much decoded radio and speech each stream keeps ahead (500 - 3000). |
+| `chase_sounds` | 0 | 1 = lighter sounds while a police or emergency siren is near (only the nearest siren, fewer engines, voices and background loops). |
+| `chase_sound_limit` | 12 | The most sounds at once while you're wanted (level 2 and up); 0 = no limit. |
+| `dead_body_limit` | 12 | The most dead people lying around; past that the oldest random ones fade out (0 = no limit). |
+| `car_reflections_distance` | 45 | With `car_reflections`, how far (metres) cars get reflections. |
+| `ram_counter` | 0 | 1 = memory in use shown at the top left. |
+| `crash_log` | 0 | 1 = write `re3_log.txt` and, after a crash, `re3_crash.txt` (as with `autostart.txt`). |
 
 If the game is slow, lower `min_draw_distance` first (300, then 200), then the
 densities.
@@ -167,13 +225,18 @@ psp-cmake -S . -B build-psp -DCMAKE_BUILD_TYPE=Release
 cmake --build build-psp                     # -> build-psp/src/EBOOT.PBP
 # PSP-1000 (32 MB): add -DRE3_PSP_LITE=ON
 
-# the converter (Windows, Linux or macOS; any C++17 compiler)
-cmake -S utils/pspconv -B build-pspconv
+# the converter: pspconv everywhere, GTA3PSPConverter.exe (the window) on
+# Windows (Visual Studio or MinGW)
+cmake -S utils/pspconv -B build-pspconv -DCMAKE_BUILD_TYPE=Release
 cmake --build build-pspconv --config Release
+
+# the converter's test, on a pretend game folder (no game files needed)
+sh tools/tests/converter/run.sh
 ```
 
-The `Build PSP EBOOT` workflow builds the EBOOT (normal and PSP-1000) and
-pspconv (Linux and Windows) on every push to `master` and `psp`.
+The `Build PSP EBOOT` workflow builds the EBOOT (normal and PSP-1000), the
+converter for Windows (window, command line and `gamefiles`) and Linux, and
+runs the converter's test on every push to `master` and `psp`.
 
 Where things are:
 
@@ -195,8 +258,8 @@ Where things are:
 ## Known limitations
 
 - Untested on hardware: see the warning at the top.
-- Textures must be converted with pspconv. Unconverted PC data is slow and
-  runs out of memory.
+- The data must be converted with the converter. Unconverted PC data is slow
+  and runs out of memory.
 - Objects pop in instead of fading in (saves a lot of CPU).
 - No intro movies; no replays; no screen effects that need a copy of the screen.
 - The frame is drawn once per logical frame (30 fps), so this fork's frame
@@ -206,8 +269,10 @@ Where things are:
 
 - **[reVC-psp](https://github.com/PSPNATIVEPORTS/reVC-psp) by PSPNATIVEPORTS**
   (mrxenginner and the reVC contributors): the PSP librw backend, platform
-  layer, audio backend, pspconv and the PSP optimizations this port is built
-  from. Their code is under its own MIT-style licence (`LICENSE.md` in that
+  layer, audio backend, the converter and the PSP optimizations this port is
+  built from, including the work of its `dca3-optimizations` branch (which
+  draws on [dca3-game](https://github.com/Bruceleeto/dca3-game), the Dreamcast
+  port). Their code is under its own MIT-style licence (`LICENSE.md` in that
   repository).
 - **re3 / reVC team**: the reverse-engineered GTA III source.
 - **hezkore**: the hez-gta-re3 fork this repository is based on.
