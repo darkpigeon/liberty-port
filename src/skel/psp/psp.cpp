@@ -3638,16 +3638,36 @@ realMain(int argc, char *argv[])
 					// the main menu instead.
 					SceCtrlData cp;
 					memset(&cp, 0, sizeof(cp));
+					sceCtrlSetSamplingCycle(0);
+					sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
 					sceCtrlPeekBufferPositive(&cp, 1);
+					bool menuWanted = !!(cp.Buttons & PSP_CTRL_LTRIGGER);
 					PcSaveHelper.PopulateSlotInfo();
+					// (GTA III's Slots[] is numbered from 1: slot s, 0..7, is
+					// Slots[s+1], and the unused Slots[0] reads as SLOT_OK. Reading
+					// it as Vice City's 0-based table made the game "find" slot 1
+					// when it was empty, fail to load it and start a new game.)
 					extern int pspGetLastSlot(void);
 					extern int pspNewestSaveSlot(void);
 					int as = pspGetLastSlot();
-					if(as < 0 || as >= SLOT_COUNT || Slots[as] != SLOT_OK)
+					if(as < 0 || as >= SLOT_COUNT || Slots[as + 1] != SLOT_OK)
 						as = pspNewestSaveSlot();
-					bool menuWanted = !!(cp.Buttons & PSP_CTRL_LTRIGGER);
-					debug("BOOT last save: slot %d, L %s\n", as + 1, menuWanted ? "held: menu" : "not held");
-					if(as >= 0 && Slots[as] == SLOT_OK && !menuWanted){
+					if(as >= 0 && (as >= SLOT_COUNT || Slots[as + 1] != SLOT_OK)){
+						// the newest is damaged: the newest of the good ones
+						int newest = -1;
+						for(int s = 0; s < SLOT_COUNT; s++)
+							if(Slots[s + 1] == SLOT_OK)
+								newest = s;	// (any good one, if the dates can't tell)
+						as = newest;
+					}
+					{
+						char b[96];
+						snprintf(b, sizeof(b), "BOOT last save: slot %d, L %s\n", as + 1,
+							menuWanted ? "held: menu" : as < 0 ? "not held, no save: menu" : "not held: loading it");
+						pspLog(b);
+					}
+					if(as >= 0 && !menuWanted){
+						FrontEndMenuManager.m_nCurrSaveSlot = as;
 						autoLoadSlot = as + 1;
 						gGameState = GS_INIT_PLAYING_GAME;
 						TRACE("gGameState = GS_INIT_PLAYING_GAME;");
@@ -3681,11 +3701,15 @@ realMain(int argc, char *argv[])
 					FrontEndMenuManager.m_bGameNotLoaded = false;
 					if(autoLoadSlot){
 						// load the save like the menu does (restart + load)
-						CheckSlotDataValid(autoLoadSlot - 1);	// sets the file name to load
-						FrontEndMenuManager.m_bWantToLoad = true;
-						FrontEndMenuManager.m_bWantToRestart = true;
+						FrontEndMenuManager.m_nCurrSaveSlot = autoLoadSlot - 1;	// (remembered as the last slot once loaded)
+						if(CheckSlotDataValid(autoLoadSlot - 1)){	// sets the file name to load
+							FrontEndMenuManager.m_bWantToLoad = true;
+							b_FoundRecentSavedGameWantToLoad = true;
+							FrontEndMenuManager.m_bWantToRestart = true;
+							pspLog("BOOT restarting to load the save\n");
+						}else
+							pspLog("BOOT the save didn't check out: new game\n");
 						autoLoadSlot = 0;
-						debug("BOOT restarting to load the save\n");
 					}
 					gGameState = GS_PLAYING_GAME;
 					TRACE("gGameState = GS_PLAYING_GAME;");
