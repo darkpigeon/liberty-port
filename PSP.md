@@ -23,8 +23,10 @@ fork's code. See [Credits](#credits).
   firmware such as ARK-4, PRO or ME). The PSP-1000 (32 MB) needs the `lite`
   build and lite data, and is less likely to run well.
 - Your GTA III PC folder.
-- `EBOOT.PBP` and `pspconv` (from the GitHub Actions artifacts of this branch,
-  or built yourself, see [Building](#building)).
+- `EBOOT.PBP` and `pspconv` (from the GitHub Actions artifacts, or built
+  yourself, see [Building](#building)). The `EBOOT` artifact is for the
+  PSP-2000/3000/Go/Street, `EBOOT-PSP1000` for the PSP-1000 (use it with data
+  converted with `pspconv ... lite`).
 - About 350 MB free on the Memory Stick, or about 1.2 GB with radio and speech.
 
 ## Setting it up
@@ -170,7 +172,8 @@ cmake -S utils/pspconv -B build-pspconv
 cmake --build build-pspconv --config Release
 ```
 
-The `Build PSP EBOOT` workflow builds both on every push to this branch.
+The `Build PSP EBOOT` workflow builds the EBOOT (normal and PSP-1000) and
+pspconv (Linux and Windows) on every push to `master` and `psp`.
 
 Where things are:
 

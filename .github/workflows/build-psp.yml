@@ -2,13 +2,22 @@ name: Build PSP EBOOT
 
 on:
   push:
-    branches: [psp]
+    branches: [master, psp]
   pull_request:
-    branches: [psp]
+    branches: [master, psp]
   workflow_dispatch:
 
 jobs:
   eboot:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # PSP-2000, PSP-3000, PSP Go, PSP Street (64 MB)
+          - { name: EBOOT, lite: OFF }
+          # PSP-1000 (32 MB): smaller pools and budgets, compressed animations
+          - { name: EBOOT-PSP1000, lite: ON }
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
     container: pspdev/pspdev:latest
     steps:
@@ -17,11 +26,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build
         run: |
-          psp-cmake -S . -B build-psp -G Ninja -DCMAKE_BUILD_TYPE=Release
+          psp-cmake -S . -B build-psp -G Ninja -DCMAKE_BUILD_TYPE=Release -DRE3_PSP_LITE=${{ matrix.lite }}
           cmake --build build-psp
       - uses: actions/upload-artifact@v4
         with:
-          name: EBOOT
+          name: ${{ matrix.name }}
           path: build-psp/src/EBOOT.PBP
 
   pspconv:
