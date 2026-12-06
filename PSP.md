@@ -203,7 +203,7 @@ it for the defaults) and start the game again.
 | `detail_water` | 0 | 1 = the PC's wavy water near the camera. |
 | `car_reflections` | 0 | 1 = shiny reflections on cars. |
 | `colour_filter` | 2 | 0 off, 1 PC, 2 LCS style, 3 PS2. |
-| `motion_blur` | 1 | How strong the trails are when driving fast (Trails in the Display menu turns them on and off). 2 = stronger, 0 = never. |
+| `motion_blur` | 1 | Trails when driving fast, like LCS. 2 = stronger, 0 = off. (Trails in the Display menu is the PC game's own trails effect, separate from this.) |
 | `fps_target` | 30 | 30 or 20. |
 | `fast_hud` | 1 | Builds the HUD every other frame (saves 2-3 ms per frame). |
 | `audio` | 1 | 0 = no sound. |

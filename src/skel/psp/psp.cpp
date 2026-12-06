@@ -295,6 +295,26 @@ pspLogFlush(void)
 	pspLog(nil);
 }
 
+// re3.ini (the menu's settings): next to EBOOT.PBP, or in the player's
+// folder when started from an ISO, by its full path (core/re3.cpp)
+const char*
+pspIniPath(void)
+{
+	static char path[200];
+	if(path[0] == '\0'){
+		if(pspOnDisc)
+			snprintf(path, sizeof(path), "%s", pspUserPath("re3.ini"));
+		else{
+			char cwd[160];
+			if(getcwd(cwd, sizeof(cwd)) == nil)
+				return "re3.ini";
+			int n = strlen(cwd);
+			snprintf(path, sizeof(path), "%s%sre3.ini", cwd, n > 0 && cwd[n-1] == '/' ? "" : "/");
+		}
+	}
+	return path;
+}
+
 // userfiles/boot.txt: what start-up chose and what came of it, one line a
 // step, written even without the log (pspBootNote(nil) starts it again)
 #include <stdarg.h>
@@ -531,8 +551,8 @@ static const char *tuneHelp =
 	"# fast_hud: 1 = the HUD is redrawn every other frame (saves 2-3 ms per frame), 0 = every frame\n"
 	"# colour_filter: the time-of-day colour grading: 2 = LCS-like (PS2 brightness,\n"
 	"#   default), 3 = exactly the PS2 version's filter (stronger tint), 1 = PC, 0 = off\n"
-	"# motion_blur: how strong the trails are when driving fast (Trails in the Display\n"
-	"#   menu turns them on and off): 1 = like LCS (default), 2 = stronger, 0 = never\n"
+	"# motion_blur: trails when driving fast, like LCS: 1 (default), 2 = stronger, 0 = off\n"
+	"#   (Trails in the Display menu is the PC game's own trails effect, separate)\n"
 	"# chase_sounds: 1 = lighter sounds while a police or emergency siren is near (less\n"
 	"#   for the CPU and memory stick): only the nearest siren, no other traffic's engines,\n"
 	"#   footsteps, people's voices (but the 3 nearest cops') or background loops; your\n"
@@ -2432,18 +2452,29 @@ pspTestShots(void)
 	img->destroy();
 }
 
-// VCS/LCS-like motion blur: trails that grow with the speed of the player's
-// vehicle (none on foot, in menus or cutscenes). Called before the HUD.
+// The trails, drawn once a frame before the HUD:
+//  - Trails in the Display menu: the PC game's (MBlur.cpp OverlayRender asks
+//    for them each frame: the previous frame tinted with the time cycle's
+//    colour at its alpha, and a white haze), always, as on the PC
+//  - motion_blur in psp_settings.txt: VCS/LCS-like trails that grow with the
+//    speed of the player's vehicle (none on foot, in menus or cutscenes)
+// The stronger of the two is used (one copy of the previous frame).
+static bool trailsAsked;
+static int trailsR, trailsG, trailsB, trailsA, trailsWhite;
+void
+pspTrailsRequest(int r, int g, int b, int a, int white)
+{
+	trailsAsked = true;
+	trailsR = r; trailsG = g; trailsB = b; trailsA = a; trailsWhite = white;
+}
 int pspBlurShown;	// for the log
 void
 pspMotionBlurFrame(void)
 {
-	{
 	static float amount;
 	float target = 0.0f;
 	CVehicle *veh = FindPlayerVehicle();
-	// on with the menu's Trails (Display settings), as strong as motion_blur says
-	if(CMBlur::BlurOn && pspTune.motionBlur && veh && !CCutsceneMgr::IsRunning() && !TheCamera.m_WideScreenOn &&
+	if(pspTune.motionBlur && veh && !CCutsceneMgr::IsRunning() && !TheCamera.m_WideScreenOn &&
 	   !FrontEndMenuManager.m_bMenuActive){
 		// 1 unit per frame is about 180 km/h: from ~70 km/h to full at ~200 km/h
 		float speed = veh->GetMoveSpeed().Magnitude();
@@ -2454,9 +2485,17 @@ pspMotionBlurFrame(void)
 	amount += (target - amount) * 0.12f;	// fades in and out over about half a second
 	if(amount < 4.0f && target == 0.0f)
 		amount = 0.0f;
-	rw::psp::motionBlur((int)amount);
-	pspBlurShown = (int)amount;
+	int speedAlpha = (int)amount;
+	if(trailsAsked && CMBlur::BlurOn){
+		int a = Max(trailsA, speedAlpha);
+		rw::psp::motionBlur(a, (uint32)Clamp(trailsR, 0, 255) << 16 | (uint32)Clamp(trailsG, 0, 255) << 8 | (uint32)Clamp(trailsB, 0, 255),
+			trailsWhite);
+		pspBlurShown = a;
+	}else{
+		rw::psp::motionBlur(speedAlpha);
+		pspBlurShown = speedAlpha;
 	}
+	trailsAsked = false;
 }
 
 static uint32 loopMHz(uint32 n);
@@ -3503,6 +3542,7 @@ realMain(int argc, char *argv[])
 			pspLog(b);
 		}
 	}
+	pspIniPath();	// (worked out now, while the current folder is still the game's)
 	pspLoadTune();
 	setupCallbacks();
 	startWatchdog();

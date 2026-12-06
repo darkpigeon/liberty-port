@@ -185,7 +185,16 @@ CustomFrontendOptionsPopulate(void)
 #define MINI_CASE_SENSITIVE
 #include "ini.h"
 
+#ifdef PSP
+// re3.ini by its full path, in the player's folder: a relative "re3.ini" was
+// read and written in whatever folder the game had changed to at the time
+// (the settings changed in the menu went into another folder, or nowhere
+// from an ISO, and the next start read the old ones)
+extern const char *pspIniPath(void);
+#define ini (mINI::INIFile(pspIniPath()))
+#else
 mINI::INIFile ini("re3.ini");
+#endif
 mINI::INIStructure cfg;
 
 bool ReadIniIfExists(const char *cat, const char *key, uint32 *out)

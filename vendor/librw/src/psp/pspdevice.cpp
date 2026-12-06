@@ -2184,7 +2184,7 @@ utilityDialog(int32 (*step)(void))
 }
 
 void
-motionBlur(int32 alpha)
+motionBlur(int32 alpha, uint32 tintRGB, int32 whiteAlpha)
 {
 	ensureFrame();
 	if(alpha <= 0 || listFull){
@@ -2227,13 +2227,31 @@ motionBlur(int32 alpha)
 		// blur feeds back into itself: without a small extra weight the picture
 		// settles about one colour step darker.
 		// (red and blue have 5 bits, green 6: they need more)
-		uint32 a = alpha;
+		// the previous frame's weight per channel: alpha, times the tint
+		// (the PC's overlay: the copy modulated by the colour, blended with
+		// the colour's alpha)
+		uint32 tr = (tintRGB >> 16) & 0xFF, tg = (tintRGB >> 8) & 0xFF, tb = tintRGB & 0xFF;
+		uint32 ar = alpha*tr/255, ag = alpha*tg/255, ab = alpha*tb/255;
 		uint32 b5 = 255 - alpha + BLUR_GAIN5, b6 = 255 - alpha + BLUR_GAIN6;
 		if(b5 > 255) b5 = 255;
 		if(b6 > 255) b6 = 255;
-		sceGuBlendFunc(GU_ADD, GU_FIX, GU_FIX, a | a<<8 | a<<16, b5 | b6<<8 | b5<<16);
+		sceGuBlendFunc(GU_ADD, GU_FIX, GU_FIX, ar | ag<<8 | ab<<16, b5 | b6<<8 | b5<<16);
 		drawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, strips*2, nil, v);
 		sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);	// what the rest of the renderer expects
+		if(whiteAlpha > 0){
+			// white over it with whiteAlpha (the PC's second quad)
+			if(whiteAlpha > 255) whiteAlpha = 255;
+			sceGuDisable(GU_TEXTURE_2D);
+			sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
+			struct WhiteVert { uint32 color; int16 x, y, z; int16 pad; };
+			WhiteVert *w = (WhiteVert*)allocFrameMemory(2*sizeof(WhiteVert));
+			if(w){
+				w[0].color = w[1].color = (uint32)whiteAlpha << 24 | 0xFFFFFF;
+				w[0].x = 0; w[0].y = 0; w[0].z = 0; w[0].pad = 0;
+				w[1].x = SCR_WIDTH; w[1].y = SCR_HEIGHT; w[1].z = 0; w[1].pad = 0;
+				drawArray(GU_SPRITES, GU_COLOR_8888 | GU_VERTEX_16BIT | GU_TRANSFORM_2D, 2, nil, w);
+			}
+		}
 		forgetGeState();
 	}
 	// the blended frame becomes the next blur buffer

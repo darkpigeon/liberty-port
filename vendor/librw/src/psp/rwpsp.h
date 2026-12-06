@@ -319,7 +319,11 @@ extern float32 envMapFadeStart, envMapFadeEnd;	// the cars' shine fades out betw
 extern uint32 envStats[3];	// models with a shine drawn, meshes, models too far (log)
 void drawArray(int32 prim, int32 vtype, int32 count, const void *indices, const void *vertices);
 Image *grabFrameBuffer(void);
-void motionBlur(int32 alpha);
+// the previous frame (kept in VRAM) blended over this one with alpha,
+// tinted with tintRGB (0xRRGGBB; white = the plain trails), then a white
+// layer of whiteAlpha over it (the PC game's Trails look), and the result
+// kept for the next frame. alpha 0: none, the copy is started again.
+void motionBlur(int32 alpha, uint32 tintRGB = 0xFFFFFF, int32 whiteAlpha = 0);
 extern volatile uint32 geSyncStart;	// when the CPU started waiting for the GE (0: not waiting)
 void geRecover(void);	// cancel a hung GE (watchdog)	// VCS style trails, before the HUD; 0 = off
 extern uint32 frameCounter;

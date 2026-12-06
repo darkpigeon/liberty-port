@@ -2024,9 +2024,9 @@ Idle(void *arg)
 #ifdef PSP
 		{
 			extern void pspMotionBlurFrame(void);
-			pspMotionBlurFrame();	// before the colour filter and the HUD
 			unsigned int t0 = pspTimeUs();
-			TheCamera.RenderMotionBlur();
+			TheCamera.RenderMotionBlur();	// the colour filter, and with Trails on their request
+			pspMotionBlurFrame();	// the trails (Trails, and the speed trails), before the HUD
 			pspProf[24] += pspTimeUs() - t0;
 		}
 #else

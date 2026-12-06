@@ -401,7 +401,8 @@ CMBlur::OverlayRender(RwCamera *cam, RwRaster *raster, RwRGBA color, int32 type,
 #ifdef PSP
 	// colour_filter: 0 off, 1 PC (the flat tint below), 2 LCS (PS2 brightness,
 	// half its tint), 3 PS2 (the console's filter)
-	if(type == MOTION_BLUR_LIGHT_SCENE && pspTune.colourFilter != 1){
+	// (with Trails on, the PC's trails below instead)
+	if(!BlurOn && type == MOTION_BLUR_LIGHT_SCENE && pspTune.colourFilter != 1){
 		if(pspTune.colourFilter >= 2)
 			Ps2ColourFilter(cam, r, g, b, pspTune.colourFilter == 3);
 		return;
@@ -442,14 +443,30 @@ CMBlur::OverlayRender(RwCamera *cam, RwRaster *raster, RwRGBA color, int32 type,
 		break;
 	}
 
+#ifdef PSP
+	if(BlurOn){
+		// Trails, as on the PC: the previous frame, tinted with the colour,
+		// blended over the new one with its alpha, then white with
+		// bluralpha/2 (at least 30) over that, and the result kept for the
+		// next frame. The previous frame is the GE backend's copy in VRAM
+		// (rw::psp::motionBlur, done once a frame in pspMotionBlurFrame
+		// together with the speed trails).
+		extern void pspTrailsRequest(int r, int g, int b, int a, int white);
+		int white = bluralpha/2;
+		if(white < 30)
+			white = 30;
+		pspTrailsRequest(r, g, b, a, white);
+		return;
+	}
+#endif
+
 	RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERNEAREST);
 	RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void*)FALSE);
 	RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)FALSE);
 	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)FALSE);
 
 #ifdef PSP
-	// no copy of the previous frame to tint: always the flat tint (as before
-	// Trails could be switched on); the trails are the GE backend's
+	// Trails off: the PC's flat tint at 60%
 	if(true){
 #else
 	if(!BlurOn){
