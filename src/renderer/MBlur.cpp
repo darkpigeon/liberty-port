@@ -34,7 +34,9 @@ CMBlur::MotionBlurOpen(RwCamera *cam)
 {
 #ifdef PSP
 	// no copy of the screen (VRAM is tight): the GE backend does the trails
-	BlurOn = false;
+	// (pspMotionBlurFrame). BlurOn is the menu's Trails setting and stays
+	// as it is: setting it false here (called at start and when the option
+	// is switched on) made the option impossible to turn on.
 	return TRUE;
 #endif
 #ifdef EXTENDED_COLOURFILTER
@@ -445,7 +447,13 @@ CMBlur::OverlayRender(RwCamera *cam, RwRaster *raster, RwRGBA color, int32 type,
 	RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)FALSE);
 	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)FALSE);
 
+#ifdef PSP
+	// no copy of the previous frame to tint: always the flat tint (as before
+	// Trails could be switched on); the trails are the GE backend's
+	if(true){
+#else
 	if(!BlurOn){
+#endif
 		r = Min(r*0.6f, 255.0f);
 		g = Min(g*0.6f, 255.0f);
 		b = Min(b*0.6f, 255.0f);

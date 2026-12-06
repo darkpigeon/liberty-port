@@ -504,7 +504,8 @@ static const char *tuneHelp =
 	"# fast_hud: 1 = the HUD is redrawn every other frame (saves 2-3 ms per frame), 0 = every frame\n"
 	"# colour_filter: the time-of-day colour grading: 2 = LCS-like (PS2 brightness,\n"
 	"#   default), 3 = exactly the PS2 version's filter (stronger tint), 1 = PC, 0 = off\n"
-	"# motion_blur: 1 = trails when driving fast, like LCS (default), 2 = stronger, 0 = off\n"
+	"# motion_blur: how strong the trails are when driving fast (Trails in the Display\n"
+	"#   menu turns them on and off): 1 = like LCS (default), 2 = stronger, 0 = never\n"
 	"# chase_sounds: 1 = lighter sounds while a police or emergency siren is near (less\n"
 	"#   for the CPU and memory stick): only the nearest siren, no other traffic's engines,\n"
 	"#   footsteps, people's voices (but the 3 nearest cops') or background loops; your\n"
@@ -830,6 +831,7 @@ psCameraBeginUpdate(RwCamera *camera)
 #include "WeaponInfo.h"
 #include "Wanted.h"
 #include "CutsceneMgr.h"
+#include "MBlur.h"
 #include "TxdStore.h"
 #include "World.h"
 #include "Camera.h"
@@ -2413,7 +2415,8 @@ pspMotionBlurFrame(void)
 	static float amount;
 	float target = 0.0f;
 	CVehicle *veh = FindPlayerVehicle();
-	if(pspTune.motionBlur && veh && !CCutsceneMgr::IsRunning() && !TheCamera.m_WideScreenOn &&
+	// on with the menu's Trails (Display settings), as strong as motion_blur says
+	if(CMBlur::BlurOn && pspTune.motionBlur && veh && !CCutsceneMgr::IsRunning() && !TheCamera.m_WideScreenOn &&
 	   !FrontEndMenuManager.m_bMenuActive){
 		// 1 unit per frame is about 180 km/h: from ~70 km/h to full at ~200 km/h
 		float speed = veh->GetMoveSpeed().Magnitude();
