@@ -194,7 +194,9 @@ if(PSP)
     # memory guard and thread hooks in skel/psp/psp.cpp
     target_link_options(${EXECUTABLE} PRIVATE
         -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=memalign
-        -Wl,--wrap=sinf -Wl,--wrap=cosf -Wl,--wrap=sceKernelCreateThread -Wl,--wrap=sceGeListUpdateStallAddr)
+        -Wl,--wrap=sinf -Wl,--wrap=cosf -Wl,--wrap=sceKernelCreateThread -Wl,--wrap=sceGeListUpdateStallAddr
+        # paths on the disc when started from an ISO or CSO (skel/psp/psp.cpp, discPath)
+        -Wl,--wrap=sceIoOpen -Wl,--wrap=sceIoGetstat -Wl,--wrap=sceIoDopen -Wl,--wrap=sceIoChdir)
     if(${PROJECT}_PSP_LITE)
         set(PSP_TITLE "GTA III - liberty-port PSP-1000")
         set(PSP_MEMSIZE 0)

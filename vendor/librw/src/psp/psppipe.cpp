@@ -21,6 +21,7 @@
 #include <pspkernel.h>
 #include <pspgu.h>
 #endif
+#include "pspmodel.h"	// (after pspgu.h)
 
 namespace rw {
 namespace psp {
@@ -54,6 +55,43 @@ free16(void *a)
 {
 	if(a)
 		rwFree(((void**)a)[-1]);
+}
+
+// Making a model ready for the GE (its first draw) needs one big piece of
+// memory: 100-450 KB for a cutscene character. With the heap cut up into
+// small gaps that failed, and the game crashed (The Party). Now the model
+// isn't drawn this frame; psp.cpp makes room at the end of the frame and it
+// tries again. For a second after a failure the tries are quiet (no memory
+// guard, no log line per model per frame).
+InstanceStarve instanceStarve;
+
+static void*
+instMalloc(uint32 size)
+{
+	bool quiet = instanceStarve.starved > 0;
+	if(quiet)
+		instanceStarve.mallocQuiet++;
+	void *p = rwMalloc(size, MEMDUR_EVENT | ID_GEOMETRY);
+	if(quiet)
+		instanceStarve.mallocQuiet--;
+	if(p == nil && size){
+		if(!quiet)
+			instanceStarve.failedBytes = size;
+		instanceStarve.starved = 30;
+		instanceStarve.failures++;
+	}
+	return p;
+}
+
+static void*
+instMalloc16(uint32 size)
+{
+	uint8 *p = (uint8*)instMalloc(size + 16 + sizeof(void*));
+	if(p == nil)
+		return nil;
+	uint8 *a = (uint8*)(((uintptr)p + sizeof(void*) + 15) & ~(uintptr)15);
+	((void**)a)[-1] = p;
+	return a;
 }
 
 // for buffers the GE reads
@@ -133,7 +171,9 @@ instanceMesh(rw::ObjPipeline *rwpipe, Geometry *geo, bool setGeo = true)
 	header->inst = rwNewT(InstanceData, header->numMeshes, MEMDUR_EVENT | ID_GEOMETRY);
 	memset(header->inst, 0, header->numMeshes*sizeof(InstanceData));
 
-	header->indexBuffer = (uint16*)malloc16(header->totalNumIndex*2 + 2);
+	header->indexBuffer = (uint16*)instMalloc16(header->totalNumIndex*2 + 2);
+	if(header->indexBuffer == nil)
+		return header;	// (instance() gives up on it)
 	InstanceData *inst = header->inst;
 	Mesh *mesh = meshh->getMeshes();
 	uint32 offset = 0;
@@ -365,7 +405,15 @@ instance(rw::ObjPipeline *rwpipe, Atomic *atomic)
 		bool split = tessMaxEdge > 0.0f && (geo->flags & 0x40000000) &&
 		   pipe->instanceCB == defaultInstanceCB && geo->numMorphTargets == 1;
 		header = instanceMesh(rwpipe, geo);
-		pipe->instanceCB(geo, header, 0);
+		if(header->indexBuffer)
+			pipe->instanceCB(geo, header, 0);
+		if(header->indexBuffer == nil || header->vertexBuffer == nil){
+			// no memory for it: not drawn this frame, tried again later
+			// (the source data stays)
+			geo->instData = nil;
+			freeHeaderNow(header);
+			return;
+		}
 		if(split)
 			tessQueue(rwpipe, geo, header);
 		else{
@@ -374,8 +422,13 @@ instance(rw::ObjPipeline *rwpipe, Atomic *atomic)
 			if(geo->flags & 0x40000000)
 				freeSourceData(geo);
 		}
-	}else if(geo->lockedSinceInst && geo->morphTargets[0].vertices)
+	}else if(geo->lockedSinceInst && geo->morphTargets[0].vertices){
 		pipe->instanceCB(geo, header, 1);
+		if(header->vertexBuffer == nil){
+			freeInstanceData(geo);	// (made again from scratch later)
+			return;
+		}
+	}
 	geo->lockedSinceInst = 0;
 }
 
@@ -440,90 +493,50 @@ ObjPipeline::create(void)
 }
 
 //
-// Vertex layout helpers
+// Vertex layout helpers: pspmodel.h (shared with the converter)
 //
 
-struct VertLayout
-{
-	uint32 stride;
-	int32 offWeights, offUV, offColor, offNormal, offPos;
-	uint32 vtype;
-};
-
-static uint32
-alignUp(uint32 x, uint32 a)
-{
-	return (x + a-1) & ~(a-1);
-}
-
+int32 compactVertices = 1;
+uint32 compactStats[3];	// models with 16 bit positions, with 16 bit UVs, vertex bytes saved (log)
+// the layout for a model as the settings allow (compact_vertices = 0: never compact)
 static void
-makeLayout(VertLayout *l, Geometry *geo, int32 numWeights)
+layoutFor(VertLayout *l, Geometry *geo, int32 numWeights, bool allowCompact = true)
 {
-	uint32 off = 0;
-	l->vtype = GU_VERTEX_32BITF | GU_TRANSFORM_3D;
-	l->offWeights = l->offUV = l->offColor = l->offNormal = -1;
-	if(numWeights){
-		l->offWeights = off;
-		off += numWeights;
-		l->vtype |= GU_WEIGHTS(numWeights) | GU_WEIGHT_8BIT;
-	}
-	if(geo->numTexCoordSets > 0){
-		off = alignUp(off, 4);
-		l->offUV = off;
-		off += 8;
-		l->vtype |= GU_TEXTURE_32BITF;
-	}
-	if(geo->flags & Geometry::PRELIT){
-		off = alignUp(off, 4);
-		l->offColor = off;
-		off += 4;
-		l->vtype |= GU_COLOR_8888;
-	}
-	if(geo->flags & Geometry::NORMALS){
-		l->offNormal = off;
-		off += 3;
-		l->vtype |= GU_NORMAL_8BIT;
-	}
-	off = alignUp(off, 4);
-	l->offPos = off;
-	off += 12;
-	l->stride = alignUp(off, 4);
+	makeLayout(l, geo, numWeights, allowCompact && compactVertices);
 }
 
-static inline int8
-packNormal(float f)
-{
-	int32 i = (int32)(f*127.0f);
-	if(i > 127) i = 127;
-	if(i < -127) i = -127;
-	return (int8)i;
-}
-
+// what the drawing, clipping and splitting need to know about the layout
 static void
-writeVertex(uint8 *dst, VertLayout *l, Geometry *geo, int32 i)
+applyLayout(InstanceDataHeader *header, const VertLayout *l)
 {
-	if(l->offUV >= 0){
-		TexCoords *tc = &geo->texCoords[0][i];
-		float *uv = (float*)(dst + l->offUV);
-		uv[0] = tc->u;
-		uv[1] = tc->v;
-	}
-	if(l->offColor >= 0){
-		RGBA *c = &geo->colors[i];
-		*(uint32*)(dst + l->offColor) = c->red | c->green<<8 | c->blue<<16 | (uint32)c->alpha<<24;
-	}
-	if(l->offNormal >= 0){
-		V3d *n = &geo->morphTargets[0].normals[i];
-		int8 *pn = (int8*)(dst + l->offNormal);
-		pn[0] = packNormal(n->x);
-		pn[1] = packNormal(n->y);
-		pn[2] = packNormal(n->z);
-	}
-	V3d *v = &geo->morphTargets[0].vertices[i];
-	float *p = (float*)(dst + l->offPos);
-	p[0] = v->x;
-	p[1] = v->y;
-	p[2] = v->z;
+	header->stride = l->stride;
+	header->vertexType = l->vtype | GU_INDEX_16BIT;
+	header->offUV = l->offUV;
+	header->offColor = l->offColor;
+	header->offNormal = l->offNormal;
+	header->offPos = l->offPos;
+	header->compactPos = l->compactPos;
+	header->compactUV = l->compactUV;
+	header->posStep = l->posStep;
+	header->posCenter = l->posCenter;
+	header->uvOffset[0] = l->uvOffset[0];
+	header->uvOffset[1] = l->uvOffset[1];
+	header->uvRange[0] = l->uvRange[0];
+	header->uvRange[1] = l->uvRange[1];
+}
+
+// model space position of vertex i (decodes compact positions into tmp)
+static inline const float32*
+vertexPos(const InstanceDataHeader *header, uint32 i, float32 *tmp)
+{
+	const uint8 *v = header->vertexBuffer + i*header->stride + header->offPos;
+	if(!header->compactPos)
+		return (const float32*)v;
+	const int16 *q = (const int16*)v;
+	tmp[0] = header->posCenter.x + q[0]*header->posStep;
+	tmp[1] = header->posCenter.y + q[1]*header->posStep;
+	tmp[2] = header->posCenter.z + q[2]*header->posStep;
+	return tmp;
 }
 
 //
@@ -541,23 +554,7 @@ struct TessVert
 static void
 writeTessVertex(uint8 *dst, VertLayout *l, TessVert *v)
 {
-	if(l->offUV >= 0){
-		float *uv = (float*)(dst + l->offUV);
-		uv[0] = v->uv.u;
-		uv[1] = v->uv.v;
-	}
-	if(l->offColor >= 0)
-		*(uint32*)(dst + l->offColor) = v->col.red | v->col.green<<8 | v->col.blue<<16 | (uint32)v->col.alpha<<24;
-	if(l->offNormal >= 0){
-		int8 *pn = (int8*)(dst + l->offNormal);
-		pn[0] = packNormal(v->nrm.x);
-		pn[1] = packNormal(v->nrm.y);
-		pn[2] = packNormal(v->nrm.z);
-	}
-	float *p = (float*)(dst + l->offPos);
-	p[0] = v->pos.x;
-	p[1] = v->pos.y;
-	p[2] = v->pos.z;
+	encodeVertex(dst, l, &v->pos, &v->uv, &v->col, &v->nrm);
 }
 
 struct TessBuilder
@@ -795,7 +792,7 @@ tessTry(rw::ObjPipeline *rwpipe, Geometry *geo, float32 maxEdge, bool *tooBig)
 
 	InstanceDataHeader *header = nil;
 	VertLayout l;
-	makeLayout(&l, geo, 0);
+	layoutFor(&l, geo, 0);
 	uint16 *tessIdx = nil;
 	uint8 *tessVerts = nil;
 	if(!b.overflow && b.numIdx > 0){
@@ -817,8 +814,7 @@ tessTry(rw::ObjPipeline *rwpipe, Geometry *geo, float32 maxEdge, bool *tooBig)
 		header->tessIndexBuffer = tessIdx;
 		memcpy(header->tessIndexBuffer, b.idx, b.numIdx*2);
 
-		header->stride = l.stride;
-		header->vertexType = l.vtype | GU_INDEX_16BIT;
+		applyLayout(header, &l);
 		header->vertexBuffer = tessVerts;
 		for(uint32 i = 0; i < b.numVerts; i++)
 			writeTessVertex(header->vertexBuffer + i*l.stride, &l, &b.verts[i]);
@@ -858,13 +854,13 @@ buildChunks(InstanceDataHeader *header)
 {
 	if(header->chunks || header->numMeshes == 0)
 		return;
-	if((header->vertexType & (GU_VERTEX_BITS|GU_WEIGHTS_BITS)) != GU_VERTEX_32BITF)
+	if((header->vertexType & GU_WEIGHTS_BITS) ||
+	   ((header->vertexType & GU_VERTEX_BITS) != GU_VERTEX_32BITF && (header->vertexType & GU_VERTEX_BITS) != GU_VERTEX_16BIT))
 		return;
 	bool haveList = header->tessIndexBuffer != nil;
 	bool strip = header->primType == GU_TRIANGLE_STRIP;
-	uint32 stride = header->stride;
-	const uint8 *vb = header->vertexBuffer + stride - 12;
-#define POS(i) ((const float32*)(vb + (i)*stride))
+	float32 posTmp[3][3];
+#define POS(i) vertexPos(header, (i), posTmp[0])
 	// triangles per mesh
 	uint32 totalTris = 0;
 	InstanceData *inst = header->inst;
@@ -942,7 +938,8 @@ buildChunks(InstanceDataHeader *header)
 		memset(count, 0, sizeof(count));
 		for(uint32 t = 0; t < nt; t++){
 			const uint16 *tri = &list[i0 + t*3];
-			const float32 *a = POS(tri[0]), *b = POS(tri[1]), *c = POS(tri[2]);
+			// (three at once: each decodes into its own buffer)
+			const float32 *a = vertexPos(header, tri[0], posTmp[0]), *b = vertexPos(header, tri[1], posTmp[1]), *c = vertexPos(header, tri[2], posTmp[2]);
 			float32 cx = (a[0] + b[0] + c[0])*(1.0f/3.0f), cy = (a[1] + b[1] + c[1])*(1.0f/3.0f);
 			int32 gx = (int32)((cx - minx)/cell), gy = (int32)((cy - miny)/cell);
 			if(gx < 0) gx = 0; if(gx >= w) gx = w-1;
@@ -1044,11 +1041,27 @@ void
 defaultInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
 {
 	VertLayout l;
-	makeLayout(&l, geo, 0);
+	layoutFor(&l, geo, 0);
+	if(reinstance && (l.stride != header->stride || (l.vtype | GU_INDEX_16BIT) != header->vertexType)){
+		// (a locked geometry whose UVs left the compact range): new buffer;
+		// the recorded draws hold the old address
+		geFree16(header->vertexBuffer);
+		header->vertexBuffer = nil;
+		bakeInvalidate();
+		reinstance = 0;
+	}
+	applyLayout(header, &l);
 	if(!reinstance){
-		header->stride = l.stride;
-		header->vertexType = l.vtype | GU_INDEX_16BIT;
-		header->vertexBuffer = (uint8*)malloc16(header->totalNumVertex*l.stride);
+		header->vertexBuffer = (uint8*)instMalloc16(header->totalNumVertex*l.stride);
+		if(header->vertexBuffer == nil)
+			return;	// (instance() gives up on it)
+		if(l.compactPos || l.compactUV){
+			VertLayout fl;
+			layoutFor(&fl, geo, 0, false);
+			compactStats[0] += l.compactPos;
+			compactStats[1] += l.compactUV;
+			compactStats[2] += (fl.stride - l.stride)*header->totalNumVertex;
+		}
 	}
 	uint8 *verts = header->vertexBuffer;
 	for(uint32 i = 0; i < header->totalNumVertex; i++)
@@ -1185,8 +1198,8 @@ clipSetup(Atomic *atomic)
 		return;
 	Geometry *geo = atomic->geometry;
 	InstanceDataHeader *header = (InstanceDataHeader*)geo->instData;
-	if(header == nil || header->totalNumVertex > CLIP_MAX_VERTS ||
-	   (header->vertexType & (GU_VERTEX_BITS|GU_WEIGHTS_BITS)) != GU_VERTEX_32BITF)
+	if(header == nil || header->totalNumVertex > CLIP_MAX_VERTS || (header->vertexType & GU_WEIGHTS_BITS) ||
+	   ((header->vertexType & GU_VERTEX_BITS) != GU_VERTEX_32BITF && (header->vertexType & GU_VERTEX_BITS) != GU_VERTEX_16BIT))
 		return;
 	if(clipCacheSize < header->totalNumVertex){
 		// (grows in steps of 2048 vertices up to the biggest model seen)
@@ -1227,7 +1240,8 @@ clipVertex(InstanceDataHeader *header, uint32 i)
 {
 	ClipVert *c = &clipCache[i];
 	if(c->stamp != clip.stamp){
-		const float32 *p = (const float32*)(header->vertexBuffer + i*header->stride + header->stride - 12);
+		float32 tmp[3];
+		const float32 *p = vertexPos(header, i, tmp);
 		const float32 *m = clip.m;
 		c->x = p[0]*m[0] + p[1]*m[3] + p[2]*m[6] + m[9];
 		c->y = p[0]*m[1] + p[1]*m[4] + p[2]*m[7] + m[10];
@@ -1254,37 +1268,56 @@ clipDist(const ClipPoly *p, int plane)
 	}
 }
 
+static inline int16
+lerp16(int16 a, int16 b, float32 t)
+{
+	return (int16)floorf(a + (b - a)*t + 0.5f);
+}
+
 // vertex data in between a and b (layout: see makeLayout)
 static void
-clipLerp(ClipPoly *out, const ClipPoly *a, const ClipPoly *b, float32 t, uint32 vtype, uint32 stride)
+clipLerp(ClipPoly *out, const ClipPoly *a, const ClipPoly *b, float32 t, const InstanceDataHeader *header)
 {
 	out->x = a->x + (b->x - a->x)*t;
 	out->y = a->y + (b->y - a->y)*t;
 	out->z = a->z + (b->z - a->z)*t;
-	uint32 off = 0;
-	if(vtype & GU_TEXTURE_BITS){
-		const float32 *ua = (const float32*)(a->data + off), *ub = (const float32*)(b->data + off);
-		float32 *uo = (float32*)(out->data + off);
-		uo[0] = ua[0] + (ub[0] - ua[0])*t;
-		uo[1] = ua[1] + (ub[1] - ua[1])*t;
-		off += 8;
+	memcpy(out->data, a->data, header->stride);	// (padding)
+	int32 off = header->offUV;
+	if(off >= 0){
+		if(header->compactUV){
+			const uint16 *ua = (const uint16*)(a->data + off), *ub = (const uint16*)(b->data + off);
+			uint16 *uo = (uint16*)(out->data + off);
+			uo[0] = (uint16)floorf(ua[0] + ((int32)ub[0] - (int32)ua[0])*t + 0.5f);
+			uo[1] = (uint16)floorf(ua[1] + ((int32)ub[1] - (int32)ua[1])*t + 0.5f);
+		}else{
+			const float32 *ua = (const float32*)(a->data + off), *ub = (const float32*)(b->data + off);
+			float32 *uo = (float32*)(out->data + off);
+			uo[0] = ua[0] + (ub[0] - ua[0])*t;
+			uo[1] = ua[1] + (ub[1] - ua[1])*t;
+		}
 	}
-	if(vtype & GU_COLOR_BITS){
+	off = header->offColor;
+	if(off >= 0)
 		for(int k = 0; k < 4; k++)
 			out->data[off+k] = (uint8)(a->data[off+k] + ((int32)b->data[off+k] - (int32)a->data[off+k])*t + 0.5f);
-		off += 4;
-	}
-	if(vtype & GU_NORMAL_BITS){
+	off = header->offNormal;
+	if(off >= 0)
 		for(int k = 0; k < 3; k++)
 			((int8*)out->data)[off+k] = (int8)(((int8*)a->data)[off+k] + (((int8*)b->data)[off+k] - ((int8*)a->data)[off+k])*t);
-		off += 3;
+	off = header->offPos;
+	if(header->compactPos){
+		const int16 *pa = (const int16*)(a->data + off), *pb = (const int16*)(b->data + off);
+		int16 *po = (int16*)(out->data + off);
+		po[0] = lerp16(pa[0], pb[0], t);
+		po[1] = lerp16(pa[1], pb[1], t);
+		po[2] = lerp16(pa[2], pb[2], t);
+	}else{
+		const float32 *pa = (const float32*)(a->data + off), *pb = (const float32*)(b->data + off);
+		float32 *po = (float32*)(out->data + off);
+		po[0] = pa[0] + (pb[0] - pa[0])*t;
+		po[1] = pa[1] + (pb[1] - pa[1])*t;
+		po[2] = pa[2] + (pb[2] - pa[2])*t;
 	}
-	off = stride - 12;
-	const float32 *pa = (const float32*)(a->data + off), *pb = (const float32*)(b->data + off);
-	float32 *po = (float32*)(out->data + off);
-	po[0] = pa[0] + (pb[0] - pa[0])*t;
-	po[1] = pa[1] + (pb[1] - pa[1])*t;
-	po[2] = pa[2] + (pb[2] - pa[2])*t;
 }
 
 // clip a triangle, write the result as a fan of triangles; returns the vertex count
@@ -1294,7 +1327,7 @@ clipTriangle(InstanceDataHeader *header, uint16 i0, uint16 i1, uint16 i2, uint32
 	static ClipPoly pool[24];	// the 3 corners + the new ones
 	ClipPoly *bufA[10], *bufB[10];
 	ClipPoly **in = bufA, **res = bufB;
-	uint32 stride = header->stride, vtype = header->vertexType;
+	uint32 stride = header->stride;
 	uint16 idx[3] = { i0, i1, i2 };
 	for(int k = 0; k < 3; k++){
 		ClipVert *c = &clipCache[idx[k]];
@@ -1317,7 +1350,7 @@ clipTriangle(InstanceDataHeader *header, uint16 i0, uint16 i1, uint16 i2, uint32
 				res[m++] = a;
 			if((da >= 0.0f) != (db >= 0.0f) && np < 24 && m < 10){
 				ClipPoly *o = &pool[np++];
-				clipLerp(o, a, b, da/(da - db), vtype, stride);
+				clipLerp(o, a, b, da/(da - db), header);
 				res[m++] = o;
 			}
 			if(m >= 10) break;
@@ -1563,18 +1596,65 @@ bakeStore(InstanceDataHeader *header, uint32 key, unsigned int *rec)
 	header->bakeRecords++;
 }
 
+// The world matrix for the model, with the decoding of compact positions
+// folded in: model = centre + (q/32768)*(32768*step).
+static void
+setAtomicWorldMatrix(Atomic *atomic, InstanceDataHeader *header)
+{
+	Matrix *ltm = atomic->getFrame()->getLTM();
+	if(!header->compactPos){
+		setWorldMatrix(ltm);
+		return;
+	}
+	float32 s = header->posStep*32768.0f;
+	const V3d &c = header->posCenter;
+	Matrix m = *ltm;
+	m.right = scale(ltm->right, s);
+	m.up = scale(ltm->up, s);
+	m.at = scale(ltm->at, s);
+	m.pos.x = ltm->pos.x + ltm->right.x*c.x + ltm->up.x*c.y + ltm->at.x*c.z;
+	m.pos.y = ltm->pos.y + ltm->right.y*c.x + ltm->up.y*c.y + ltm->at.y*c.z;
+	m.pos.z = ltm->pos.z + ltm->right.z*c.x + ltm->up.z*c.y + ltm->at.z*c.z;
+	setWorldMatrix(&m);
+}
+
+// Compact UVs: the GE reads q/32768, the model wants offset + q/32767*range.
+// Set around the model's draws (outside the recorded commands), and put
+// back to what the rest of the device expects (scale 1, offset 0).
+static void
+beginCompactUV(InstanceDataHeader *header)
+{
+	if(!header->compactUV)
+		return;
+	sceGuTexScale(header->uvRange[0]*(32768.0f/32767.0f), header->uvRange[1]*(32768.0f/32767.0f));
+	sceGuTexOffset(header->uvOffset[0], header->uvOffset[1]);
+}
+
+static void
+endCompactUV(InstanceDataHeader *header)
+{
+	if(!header->compactUV)
+		return;
+	sceGuTexScale(1.0f, 1.0f);
+	sceGuTexOffset(0.0f, 0.0f);
+}
+
 void
 defaultRenderCB(Atomic *atomic, InstanceDataHeader *header)
 {
 	uint32 flags = atomic->geometry->flags;
-	setWorldMatrix(atomic->getFrame()->getLTM());
+	setAtomicWorldMatrix(atomic, header);
+	beginCompactUV(header);
 	int32 lit = setupLights(atomic);
+	if(lit && header->compactPos)
+		disableDiffuseLights();
 	chooseTess(atomic, header);
 	clipSetup(atomic);
 	uint32 key = 0;
 	unsigned int *rec;
 	if(bakeLookup(header, lit, &key, &rec)){
 		clip.active = false;
+		endCompactUV(header);
 		return;
 	}
 	InstanceData *inst = header->inst;
@@ -1582,6 +1662,7 @@ defaultRenderCB(Atomic *atomic, InstanceDataHeader *header)
 		renderMeshBase(atomic, header, inst, flags, lit);
 	clip.active = false;
 	bakeStore(header, key, rec);
+	endCompactUV(header);
 }
 
 ObjPipeline*
@@ -1604,31 +1685,45 @@ static RawMatrix normal2texcoord = {
 	{ 0.5f,  0.5f, 0.0f }, 1.0f
 };
 
+// The shine (environment map) of a model's reflective meshes, after all its
+// meshes were drawn: the model itself is then an ordinary one, recorded
+// and replayed (bake), and the shine's states, texture matrix and colour
+// mode are set once for the model, not around every mesh (which also set
+// the lights up again after each). It adds light and doesn't write depth,
+// so drawing it after the other meshes looks the same. It fades out with
+// the distance (envMapFadeStart .. envMapFadeEnd): far away it's a few
+// pixels, and most cars in traffic are.
+float32 envMapFadeStart = 25.0f, envMapFadeEnd = 45.0f;
+uint32 envStats[3];	// models with a shine drawn, meshes, models too far (log)
+
 static void
-renderEnvPass(Atomic *atomic, InstanceDataHeader *header, InstanceData *inst, MatFX::Env *env)
+renderEnvPasses(Atomic *atomic, InstanceDataHeader *header)
 {
-	if(!envMapEnabled || env->tex == nil || env->coefficient <= 0.0f ||
-	   !(atomic->geometry->flags & Geometry::NORMALS))
+	Geometry *geo = atomic->geometry;
+	if(!(geo->flags & Geometry::NORMALS))
 		return;
-	Frame *frame = env->frame;
-	if(frame == nil)
-		frame = ((Camera*)engine->currentCamera)->getFrame();
+	// any reflective mesh?
+	InstanceData *inst = header->inst;
+	uint32 n;
+	for(n = 0; n < header->numMeshes; n++, inst++){
+		MatFX *matfx = MatFX::get(inst->material);
+		if(matfx && matfx->type == MatFX::ENVMAP && matfx->fx[0].env.tex && matfx->fx[0].env.coefficient > 0.0f)
+			break;
+	}
+	if(n == header->numMeshes)
+		return;
 
-	// texture matrix: model normal -> world -> env frame space -> uv
-	Matrix invMat;
-	Matrix::invert(&invMat, frame->getLTM());
-	RawMatrix inv, world, tmp, envMtx;
-	convMatrix(&inv, &invMat);
-	inv.pos.set(0.0f, 0.0f, 0.0f);
-	convMatrix(&world, atomic->getFrame()->getLTM());
-	world.pos.set(0.0f, 0.0f, 0.0f);
-	float uscale = fabs(normal2texcoord.right.x);
-	normal2texcoord.right.x = MatFX::envMapFlipU ? -uscale : uscale;
-	RawMatrix::mult(&tmp, &world, &inv);
-	RawMatrix::mult(&envMtx, &tmp, &normal2texcoord);
-
-	ScePspFMatrix4 texMat;
-	memcpy(&texMat, &envMtx, sizeof(texMat));
+	// the distance fade
+	Camera *cam = (Camera*)engine->currentCamera;
+	V3d d = sub(atomic->getFrame()->getLTM()->pos, cam->getFrame()->getLTM()->pos);
+	float32 dist = length(d);
+	float32 fade = 1.0f;
+	if(dist >= envMapFadeEnd){
+		envStats[2]++;
+		return;
+	}
+	if(dist > envMapFadeStart && envMapFadeEnd > envMapFadeStart)
+		fade = (envMapFadeEnd - dist) / (envMapFadeEnd - envMapFadeStart);
 
 	uint32 srcblend = rw::GetRenderState(SRCBLEND);
 	uint32 dstblend = rw::GetRenderState(DESTBLEND);
@@ -1637,30 +1732,71 @@ renderEnvPass(Atomic *atomic, InstanceDataHeader *header, InstanceData *inst, Ma
 	rw::SetRenderState(DESTBLEND, BLENDONE);
 	rw::SetRenderState(ZWRITEENABLE, 0);
 	rw::SetRenderState(VERTEXALPHA, 1);
-	setTexture(env->tex);
-	prepareGeometryDraw();
-
-	RGBA col = MatFX::envMapUseMatColor ? inst->material->color : MatFX::envMapColor;
-	float a = env->coefficient;
-	if(a > 1.0f) a = 1.0f;
-	uint32 c = col.red | col.green<<8 | col.blue<<16 | (uint32)(a*255.0f)<<24;
 	setLighting(0);
-	sceGuColor(c);
-	sceGuSetMatrix(GU_TEXTURE, &texMat);
-	sceGuTexMapMode(GU_TEXTURE_MATRIX, 0, 1);
-	sceGuTexProjMapMode(GU_NORMALIZED_NORMAL);
-	// draw without vertex colours so the material colour is used
-	uint32 vtype = header->vertexType & ~GU_COLOR_BITS;
-	if(header->vertexType & GU_COLOR_BITS){
-		// layout has colours, can't drop them from the stride; just use them
-		vtype = header->vertexType;
-	}
-	drawIndexed(header, inst, vtype);
-	drawCalls++;
-	sceGuTexMapMode(GU_TEXTURE_COORDS, 0, 1);
-	// sceGuColor changed the material colour, make the next mesh resend it
-	invalidateLightingCache();
+	// a layout with vertex colours can't leave them out of the stride, and
+	// the GE would take them for the colour: there the colour comes from a
+	// fixed blend factor instead (texture * colour * coefficient + screen)
+	bool vertexColours = (header->vertexType & GU_COLOR_BITS) != 0;
+	Frame *matFrame = nil;
+	bool first = true;
+	for(inst = header->inst, n = 0; n < header->numMeshes; n++, inst++){
+		MatFX *matfx = MatFX::get(inst->material);
+		if(matfx == nil || matfx->type != MatFX::ENVMAP)
+			continue;
+		MatFX::Env *env = &matfx->fx[0].env;
+		if(env->tex == nil || env->coefficient <= 0.0f)
+			continue;
+		Frame *frame = env->frame ? env->frame : cam->getFrame();
+		if(first || frame != matFrame){
+			// texture matrix: model normal -> world -> env frame space -> uv
+			// (the same for every mesh with the same frame: usually all)
+			Matrix invMat;
+			Matrix::invert(&invMat, frame->getLTM());
+			RawMatrix inv, world, tmp, envMtx;
+			convMatrix(&inv, &invMat);
+			inv.pos.set(0.0f, 0.0f, 0.0f);
+			convMatrix(&world, atomic->getFrame()->getLTM());
+			world.pos.set(0.0f, 0.0f, 0.0f);
+			float uscale = fabs(normal2texcoord.right.x);
+			normal2texcoord.right.x = MatFX::envMapFlipU ? -uscale : uscale;
+			RawMatrix::mult(&tmp, &world, &inv);
+			RawMatrix::mult(&envMtx, &tmp, &normal2texcoord);
+			ScePspFMatrix4 texMat;
+			memcpy(&texMat, &envMtx, sizeof(texMat));
+			if(first){
+				sceGuTexMapMode(GU_TEXTURE_MATRIX, 0, 1);
+				sceGuTexProjMapMode(GU_NORMALIZED_NORMAL);
+			}
+			sceGuSetMatrix(GU_TEXTURE, &texMat);
+			matFrame = frame;
+		}
+		first = false;
+		// (both send nothing when it's the texture of the mesh before)
+		setTexture(env->tex);
+		prepareGeometryDraw();
 
+		RGBA col = MatFX::envMapUseMatColor ? inst->material->color : MatFX::envMapColor;
+		float a = env->coefficient;
+		if(a > 1.0f) a = 1.0f;
+		a *= fade;
+		if(vertexColours){
+			uint32 f = (uint32)(col.red*a) | (uint32)(col.green*a)<<8 | (uint32)(col.blue*a)<<16;
+			sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGB);
+			sceGuBlendFunc(GU_ADD, GU_FIX, GU_FIX, f, 0xFFFFFF);
+		}else
+			sceGuColor(col.red | col.green<<8 | col.blue<<16 | (uint32)(a*255.0f)<<24);
+		drawIndexed(header, inst, header->vertexType);
+		drawCalls++;
+		envStats[1]++;
+	}
+	if(!first){
+		envStats[0]++;
+		sceGuTexMapMode(GU_TEXTURE_COORDS, 0, 1);
+		if(vertexColours)
+			forgetGeState();	// (texture function and blend set behind the caches)
+		// sceGuColor changed the material colour, make the next mesh resend it
+		invalidateLightingCache();
+	}
 	rw::SetRenderState(SRCBLEND, srcblend);
 	rw::SetRenderState(DESTBLEND, dstblend);
 	rw::SetRenderState(ZWRITEENABLE, zwrite);
@@ -1670,32 +1806,29 @@ static void
 matfxRenderCB(Atomic *atomic, InstanceDataHeader *header)
 {
 	uint32 flags = atomic->geometry->flags;
-	setWorldMatrix(atomic->getFrame()->getLTM());
+	// (a compact model has no normals, so never an environment pass, which
+	// would need the texture scale back at 1)
+	setAtomicWorldMatrix(atomic, header);
+	beginCompactUV(header);
 	int32 lit = setupLights(atomic);
+	if(lit && header->compactPos)
+		disableDiffuseLights();
 	chooseTess(atomic, header);
 	clipSetup(atomic);
-	// without the reflection pass it's the default pipeline: may be recorded
+	// the model as the default pipeline draws it (recorded and replayed),
+	// then its shine
 	uint32 key = 0;
 	unsigned int *rec = nil;
-	if(!envMapEnabled && bakeLookup(header, lit, &key, &rec)){
-		clip.active = false;
-		return;
+	if(!bakeLookup(header, lit, &key, &rec)){
+		InstanceData *inst = header->inst;
+		for(uint32 n = 0; n < header->numMeshes; n++, inst++)
+			renderMeshBase(atomic, header, inst, flags, lit);
+		bakeStore(header, key, rec);
 	}
-	InstanceData *inst = header->inst;
-	for(uint32 n = 0; n < header->numMeshes; n++, inst++){
-		renderMeshBase(atomic, header, inst, flags, lit);
-		if(!envMapEnabled)
-			continue;
-		MatFX *matfx = MatFX::get(inst->material);
-		if(matfx && matfx->type == MatFX::ENVMAP){
-			renderEnvPass(atomic, header, inst, &matfx->fx[0].env);
-			// lighting was switched off for the env pass, make sure the
-			// next mesh sets it up again
-			setupLights(atomic);
-		}
-	}
+	if(envMapEnabled)
+		renderEnvPasses(atomic, header);
 	clip.active = false;
-	bakeStore(header, key, rec);
+	endCompactUV(header);
 }
 
 ObjPipeline*
@@ -1718,32 +1851,6 @@ struct SkinVertKey
 	uint32 orig;
 };
 
-// get the triangles of a mesh as a list
-static uint32
-meshTriangles(Mesh *mesh, bool strip, uint16 *out)
-{
-	uint32 n = 0;
-	if(!strip){
-		for(uint32 i = 0; i+2 < mesh->numIndices; i += 3){
-			out[n++] = mesh->indices[i];
-			out[n++] = mesh->indices[i+1];
-			out[n++] = mesh->indices[i+2];
-		}
-		return n;
-	}
-	for(uint32 i = 0; i+2 < mesh->numIndices; i++){
-		uint16 a = mesh->indices[i], b = mesh->indices[i+1], c = mesh->indices[i+2];
-		if(a == b || b == c || a == c)
-			continue;
-		if(i & 1){
-			out[n++] = b; out[n++] = a; out[n++] = c;
-		}else{
-			out[n++] = a; out[n++] = b; out[n++] = c;
-		}
-	}
-	return n;
-}
-
 // bones influencing a vertex (weight > 0)
 static int32
 vertexBones(Skin *skin, int32 v, uint8 *bones)
@@ -1761,58 +1868,63 @@ vertexBones(Skin *skin, int32 v, uint8 *bones)
 	return n;
 }
 
-void
-skinInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
+// The batches and vertices of a skinned model, in two passes over its
+// triangles: the first only counts (o->verts nil), the second writes into
+// buffers of exactly that size. Before, the vertices went into a scratch
+// buffer for the worst case (3 per triangle) and were copied out: 100-450 KB
+// in one piece for a cutscene character, which a cut-up heap didn't have
+// (The Party's characters stayed invisible). Both passes make the same
+// choices, so the counts match.
+struct SkinOut
 {
-	Skin *skin = Skin::get(geo);
-	VertLayout l;
-	makeLayout(&l, geo, 8);
+	uint8 *verts;	// nil: count only
+	uint16 *idx;
+	SkinBatch *batches;
+	uint32 *batchIndexStart, *batchIndexCount;
+	uint32 numVerts, numIdx, numBatches;
+};
+
+static void
+skinBuild(Geometry *geo, InstanceDataHeader *header, Skin *skin, VertLayout *lp, int32 *remap, SkinOut *o)
+{
+	VertLayout &l = *lp;
 	MeshHeader *meshh = geo->meshHeader;
 	bool strip = meshh->flags == MeshHeader::TRISTRIP;
-
-	if(reinstance){
-		// rebuilding the batches is expensive; skinned geometry is never locked in practice
-		return;
-	}
-
-	// worst case: every triangle gets its own vertices
-	uint32 maxTriIdx = 0;
+	bool write = o->verts != nil;
 	Mesh *mesh = meshh->getMeshes();
-	for(uint32 i = 0; i < meshh->numMeshes; i++)
-		maxTriIdx += strip ? (mesh[i].numIndices > 2 ? (mesh[i].numIndices-2)*3 : 0) : mesh[i].numIndices;
-
-	uint16 *tris = rwNewT(uint16, maxTriIdx + 3, MEMDUR_FUNCTION | ID_GEOMETRY);
-	uint16 *outIdx = rwNewT(uint16, maxTriIdx + 3, MEMDUR_FUNCTION | ID_GEOMETRY);
-	uint8 *outVerts = rwNewT(uint8, (maxTriIdx + 3)*l.stride, MEMDUR_FUNCTION | ID_GEOMETRY);
-	int32 *remap = rwNewT(int32, geo->numVertices, MEMDUR_FUNCTION | ID_GEOMETRY);
-	uint32 maxBatches = maxTriIdx/3 + header->numMeshes + 1;
-	SkinBatch *batches = rwNewT(SkinBatch, maxBatches, MEMDUR_FUNCTION | ID_GEOMETRY);
-	uint32 *batchIndexStart = rwNewT(uint32, maxBatches, MEMDUR_FUNCTION | ID_GEOMETRY);
-	uint32 *batchIndexCount = rwNewT(uint32, maxBatches, MEMDUR_FUNCTION | ID_GEOMETRY);
-
-	uint32 numBatches = 0;
-	uint32 numOutVerts = 0;
-	uint32 numOutIdx = 0;
+	SkinBatch countBatch;	// (the count pass keeps the current batch here)
+	o->numVerts = o->numIdx = o->numBatches = 0;
 
 	uint8 prevBones[8];	// slots of the previous batch (across meshes)
 	memset(prevBones, 0xFF, 8);
 	InstanceData *inst = header->inst;
 	for(uint32 mi = 0; mi < meshh->numMeshes; mi++, inst++){
-		uint32 ntri = meshTriangles(&mesh[mi], strip, tris);
-		inst->firstBatch = numBatches;
+		Mesh *ms = &mesh[mi];
+		inst->firstBatch = o->numBatches;
 		inst->numBatches = 0;
 		inst->vertexAlpha = 0;
 
 		SkinBatch *b = nil;
 		uint32 batchFirstVert = 0;
 		int32 batchUsed = 0;
-		for(uint32 t = 0; t < ntri; t += 3){
+		// the triangles, read straight from the mesh (no list)
+		for(uint32 i = 0; i+2 < ms->numIndices; i += strip ? 1 : 3){
+			uint16 tri[3];
+			uint16 ia = ms->indices[i], ib = ms->indices[i+1], ic = ms->indices[i+2];
+			if(strip){
+				if(ia == ib || ib == ic || ia == ic)
+					continue;
+				if(i & 1){ tri[0] = ib; tri[1] = ia; tri[2] = ic; }
+				else{ tri[0] = ia; tri[1] = ib; tri[2] = ic; }
+			}else{
+				tri[0] = ia; tri[1] = ib; tri[2] = ic;
+			}
 			// bones this triangle needs
 			uint8 tb[12];
 			int32 ntb = 0;
 			for(int32 k = 0; k < 3; k++){
 				uint8 vb[4];
-				int32 nvb = vertexBones(skin, tris[t+k], vb);
+				int32 nvb = vertexBones(skin, tri[k], vb);
 				for(int32 j = 0; j < nvb; j++){
 					int32 m;
 					for(m = 0; m < ntb; m++)
@@ -1840,16 +1952,18 @@ skinInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
 			if(!fits){
 				if(b)
 					memcpy(prevBones, b->bones, 8);
-				b = &batches[numBatches];
-				batchIndexStart[numBatches] = numOutIdx;
-				batchIndexCount[numBatches] = 0;
-				numBatches++;
+				b = write ? &o->batches[o->numBatches] : &countBatch;
+				if(write){
+					o->batchIndexStart[o->numBatches] = o->numIdx;
+					o->batchIndexCount[o->numBatches] = 0;
+				}
+				o->numBatches++;
 				inst->numBatches++;
 				memset(b, 0, sizeof(SkinBatch));
 				memset(b->bones, 0xFF, 8);
 				batchUsed = 0;
-				b->vertexOffset = numOutVerts*l.stride;
-				batchFirstVert = numOutVerts;
+				b->vertexOffset = o->numVerts*l.stride;
+				batchFirstVert = o->numVerts;
 				for(int32 v = 0; v < geo->numVertices; v++)
 					remap[v] = -1;
 			}
@@ -1885,95 +1999,138 @@ skinInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
 			}
 			// emit vertices
 			for(int32 k = 0; k < 3; k++){
-				int32 v = tris[t+k];
+				int32 v = tri[k];
 				if(remap[v] < 0){
-					uint8 *dst = outVerts + numOutVerts*l.stride;
-					memset(dst, 0, l.stride);
-					writeVertex(dst, &l, geo, v);
-					// weights into batch slots, 0x80 = 1.0
-					float wsum = 0.0f;
-					float w8[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
-					for(int32 q = 0; q < 4; q++){
-						float w = skin->weights[v*4+q];
-						if(w <= 0.0f) continue;
-						uint8 bone = skin->indices[v*4+q];
-						for(uint32 m = 0; m < b->numBones; m++)
-							if(b->bones[m] == bone){
-								w8[m] += w;
-								wsum += w;
-								break;
-							}
+					if(write){
+						uint8 *dst = o->verts + o->numVerts*l.stride;
+						memset(dst, 0, l.stride);
+						writeVertex(dst, &l, geo, v);
+						// weights into batch slots, 0x80 = 1.0
+						float wsum = 0.0f;
+						float w8[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+						for(int32 q = 0; q < 4; q++){
+							float w = skin->weights[v*4+q];
+							if(w <= 0.0f) continue;
+							uint8 bone = skin->indices[v*4+q];
+							for(uint32 m = 0; m < b->numBones; m++)
+								if(b->bones[m] == bone){
+									w8[m] += w;
+									wsum += w;
+									break;
+								}
+						}
+						if(wsum <= 0.0f){
+							// no influence in this batch: all on the first used slot
+							int32 q0 = 0;
+							while(q0 < 7 && b->bones[q0] == 0xFF) q0++;
+							w8[q0] = 1.0f; wsum = 1.0f;
+						}
+						int32 total = 0;
+						for(int32 q = 0; q < 8; q++){
+							int32 iw = (int32)(w8[q]/wsum*128.0f + 0.5f);
+							dst[l.offWeights+q] = iw;
+							total += iw;
+						}
+						// fix rounding so the weights add up to exactly 1
+						if(total != 128){
+							int32 best = 0;
+							for(int32 q = 1; q < 8; q++)
+								if(dst[l.offWeights+q] > dst[l.offWeights+best]) best = q;
+							dst[l.offWeights+best] += 128 - total;
+						}
+						if(geo->flags & Geometry::PRELIT && geo->colors[v].alpha != 0xFF)
+							inst->vertexAlpha = 1;
 					}
-					if(wsum <= 0.0f){
-						// no influence in this batch: all on the first used slot
-						int32 q0 = 0;
-						while(q0 < 7 && b->bones[q0] == 0xFF) q0++;
-						w8[q0] = 1.0f; wsum = 1.0f;
-					}
-					int32 total = 0;
-					for(int32 q = 0; q < 8; q++){
-						int32 iw = (int32)(w8[q]/wsum*128.0f + 0.5f);
-						dst[l.offWeights+q] = iw;
-						total += iw;
-					}
-					// fix rounding so the weights add up to exactly 1
-					if(total != 128){
-						int32 best = 0;
-						for(int32 q = 1; q < 8; q++)
-							if(dst[l.offWeights+q] > dst[l.offWeights+best]) best = q;
-						dst[l.offWeights+best] += 128 - total;
-					}
-					if(geo->flags & Geometry::PRELIT && geo->colors[v].alpha != 0xFF)
-						inst->vertexAlpha = 1;
-					remap[v] = numOutVerts - batchFirstVert;
-					numOutVerts++;
+					remap[v] = o->numVerts - batchFirstVert;
+					o->numVerts++;
 					b->numVertices++;
 				}
-				outIdx[numOutIdx++] = remap[v];
-				batchIndexCount[numBatches-1]++;
+				if(write){
+					o->idx[o->numIdx] = remap[v];
+					o->batchIndexCount[o->numBatches-1]++;
+				}
+				o->numIdx++;
 			}
 		}
 		if(b)
 			memcpy(prevBones, b->bones, 8);
 	}
+}
 
-	// final buffers
-	header->stride = l.stride;
-	header->vertexType = l.vtype | GU_INDEX_16BIT;
-	header->primType = GU_TRIANGLES;
+void
+skinInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
+{
+	Skin *skin = Skin::get(geo);
+	VertLayout l;
+	layoutFor(&l, geo, 8);
+
+	if(reinstance){
+		// rebuilding the batches is expensive; skinned geometry is never locked in practice
+		return;
+	}
+
+	// (these may fail with the heap cut up: then the model isn't drawn yet,
+	// see instMalloc)
+	int32 *remap = (int32*)instMalloc(geo->numVertices*sizeof(int32));
+	if(remap == nil){
+		header->vertexBuffer = nil;	// (instance() gives up on it)
+		return;
+	}
+	SkinOut o;
+	memset(&o, 0, sizeof(o));
+	skinBuild(geo, header, skin, &l, remap, &o);	// count
+	uint32 numVerts = o.numVerts, numIdx = o.numIdx, numBatches = o.numBatches;
+	uint32 nb = numBatches ? numBatches : 1;
+
+	// the mesh's own index buffer isn't used for skinned models: room first
 	free16(header->indexBuffer);
-	header->indexBuffer = (uint16*)malloc16(numOutIdx*2 + 2);
-	memcpy(header->indexBuffer, outIdx, numOutIdx*2);
-	header->vertexBuffer = (uint8*)malloc16(numOutVerts*l.stride + 16);
-	memcpy(header->vertexBuffer, outVerts, numOutVerts*l.stride);
-	header->batches = rwNewT(SkinBatch, numBatches ? numBatches : 1, MEMDUR_EVENT | ID_GEOMETRY);
+	header->indexBuffer = nil;
+	o.idx = (uint16*)instMalloc16(numIdx*2 + 2);
+	o.verts = o.idx ? (uint8*)instMalloc16(numVerts*l.stride + 16) : nil;
+	o.batches = o.verts ? (SkinBatch*)instMalloc(nb*sizeof(SkinBatch)) : nil;
+	o.batchIndexStart = o.batches ? (uint32*)instMalloc(nb*sizeof(uint32)) : nil;
+	o.batchIndexCount = o.batchIndexStart ? (uint32*)instMalloc(nb*sizeof(uint32)) : nil;
+	if(o.batchIndexCount == nil){
+		free16(o.idx);
+		free16(o.verts);
+		if(o.batches) rwFree(o.batches);
+		if(o.batchIndexStart) rwFree(o.batchIndexStart);
+		rwFree(remap);
+		header->vertexBuffer = nil;	// (instance() gives up on it)
+		return;
+	}
+	skinBuild(geo, header, skin, &l, remap, &o);	// write
+	assert(o.numVerts == numVerts && o.numIdx == numIdx && o.numBatches == numBatches);
+
+	applyLayout(header, &l);	// (skinned: never compact, weights)
+	header->primType = GU_TRIANGLES;
+	header->indexBuffer = o.idx;
+	header->vertexBuffer = o.verts;
+	header->batches = o.batches;
 	for(uint32 i = 0; i < numBatches; i++){
-		header->batches[i] = batches[i];
 		// reuse numVertices of the batch as index count, vertexOffset stays
-		header->batches[i].numVertices = batchIndexCount[i];
-		// store the index start in the high part: keep separate array instead
+		header->batches[i].numVertices = o.batchIndexCount[i];
+		header->batches[i].vertexType = header->vertexType;
+		header->batches[i].indexOffset = o.batchIndexStart[i]*2;
+		header->batches[i].primType = GU_TRIANGLES;
 	}
 	header->numBatches = numBatches;
-	// index start of each batch, stored after the batches
-	inst = header->inst;
+	// index range of each mesh
+	InstanceData *inst = header->inst;
 	for(uint32 mi = 0; mi < header->numMeshes; mi++, inst++){
-		inst->indexOffset = inst->numBatches ? batchIndexStart[inst->firstBatch] : 0;
+		inst->indexOffset = inst->numBatches ? o.batchIndexStart[inst->firstBatch] : 0;
 		inst->numIndex = 0;
 		for(uint32 bi = 0; bi < inst->numBatches; bi++)
-			inst->numIndex += batchIndexCount[inst->firstBatch+bi];
+			inst->numIndex += o.batchIndexCount[inst->firstBatch+bi];
 	}
-	header->totalNumIndex = numOutIdx;
-	header->totalNumVertex = numOutVerts;
-	sceKernelDcacheWritebackRange(header->vertexBuffer, numOutVerts*l.stride);
-	sceKernelDcacheWritebackRange(header->indexBuffer, numOutIdx*2);
+	header->totalNumIndex = numIdx;
+	header->totalNumVertex = numVerts;
+	sceKernelDcacheWritebackRange(header->vertexBuffer, numVerts*l.stride);
+	sceKernelDcacheWritebackRange(header->indexBuffer, numIdx*2);
 
-	rwFree(tris);
-	rwFree(outIdx);
-	rwFree(outVerts);
 	rwFree(remap);
-	rwFree(batches);
-	rwFree(batchIndexStart);
-	rwFree(batchIndexCount);
+	rwFree(o.batchIndexStart);
+	rwFree(o.batchIndexCount);
 }
 
 static Matrix skinMatrices[256];
@@ -2022,6 +2179,22 @@ toGeMatrix(ScePspFMatrix4 *out, const Matrix *m)
 	out->w.x = m->pos.x;   out->w.y = m->pos.y;   out->w.z = m->pos.z;   out->w.w = 1.0f;
 }
 
+// a bone matrix with the decoding of compact positions folded in (as
+// setAtomicWorldMatrix does for the world matrix): model = centre + q*s
+static inline void
+foldCompact(Matrix *out, const Matrix *m, InstanceDataHeader *header)
+{
+	float32 s = header->posStep*32768.0f;
+	const V3d &c = header->posCenter;
+	*out = *m;
+	out->right = scale(m->right, s);
+	out->up = scale(m->up, s);
+	out->at = scale(m->at, s);
+	out->pos.x = m->pos.x + m->right.x*c.x + m->up.x*c.y + m->at.x*c.z;
+	out->pos.y = m->pos.y + m->right.y*c.x + m->up.y*c.y + m->at.y*c.z;
+	out->pos.z = m->pos.z + m->right.z*c.x + m->up.z*c.y + m->at.z*c.z;
+}
+
 void
 skinRenderCB(Atomic *atomic, InstanceDataHeader *header)
 {
@@ -2029,6 +2202,7 @@ skinRenderCB(Atomic *atomic, InstanceDataHeader *header)
 	uint32 flags = geo->flags;
 	Skin *skin = Skin::get(geo);
 	int32 lit = setupLights(atomic);
+	beginCompactUV(header);
 	if(computeSkinMatrices(atomic, skin)){
 		static Matrix ident;
 		static bool identInit;
@@ -2053,22 +2227,26 @@ skinRenderCB(Atomic *atomic, InstanceDataHeader *header)
 		rw::SetRenderState(VERTEXALPHA, inst->vertexAlpha || m->color.alpha != 0xFF);
 		prepareGeometryDraw();
 
-		uint32 idxOff = inst->indexOffset;
 		for(uint32 bi = 0; bi < inst->numBatches; bi++){
 			SkinBatch *b = &header->batches[inst->firstBatch + bi];
 			for(uint32 s = 0; s < b->numBones && s < 8; s++){
 				int32 bone = b->bones[s];
 				if(bone >= skin->numBones || slotBone[s] == bone)
 					continue;
-				setBoneMatrix(s, &skinMatrices[bone]);
+				if(header->compactPos){
+					Matrix f;
+					foldCompact(&f, &skinMatrices[bone], header);
+					setBoneMatrix(s, &f);
+				}else
+					setBoneMatrix(s, &skinMatrices[bone]);
 				slotBone[s] = bone;
 			}
-			drawArray(GU_TRIANGLES, header->vertexType, b->numVertices,
-				header->indexBuffer + idxOff, header->vertexBuffer + b->vertexOffset);
+			drawArray(b->primType, b->vertexType, b->numVertices,
+				(uint8*)header->indexBuffer + b->indexOffset, header->vertexBuffer + b->vertexOffset);
 			drawCalls++;
-			idxOff += b->numVertices;
 		}
 	}
+	endCompactUV(header);
 }
 
 ObjPipeline*
@@ -2124,6 +2302,309 @@ initMatFX(void)
 {
 	Driver::registerPlugin(PLATFORM_PSP, 0, ID_MATFX,
 	                       matfxOpen, matfxClose);
+}
+
+//
+// Models that come ready for the GE (the converter made their GE copy on
+// the PC, pspmodel.h): the buffers are read straight from the file, there
+// are no PC arrays to read, convert and drop, and nothing to do at the first
+// draw. Only the cell grid of the CPU clipping is made here (it depends on
+// the clipping setting).
+//
+// A model ready for the GE that found no memory for its buffers: the
+// geometry's read fails (geometry.cpp), so its load does and the streaming
+// asks for it again. (The plugin's return value isn't looked at: before, it
+// loaded with nothing to draw and stayed invisible.)
+bool nativeNoMemory;
+uint32 nativeStats[3];	// models read ready for the GE, their bytes, ones that couldn't be (log)
+uint32 nativeSkinStats[2];	// of those, skinned ones and their bytes
+
+void
+addModelMemory(Geometry *geo, ModelMemory *m)
+{
+	Skin *skin = Skin::get(geo);
+	int k = skin && skin->numBones ? 1 : 0;
+	m->models[k]++;
+	InstanceDataHeader *h = (InstanceDataHeader*)geo->instData;
+	if(h && h->platform == PLATFORM_PSP){
+		if(h->nativeBytes){
+			m->readyMade[k]++;
+			m->geBytes[k] += h->nativeBytes;
+		}else
+			m->geBytes[k] += h->totalNumVertex*h->stride + h->totalNumIndex*2;
+		m->geBytes[k] += h->numBatches*sizeof(SkinBatch) + h->numMeshes*sizeof(InstanceData);
+	}else
+		m->waiting[k]++;
+	if(geo->morphTargets && geo->morphTargets[0].vertices){
+		uint32 per = 12;
+		if(geo->morphTargets[0].normals) per += 12;
+		uint32 pc = geo->numVertices*per*geo->numMorphTargets;
+		if(geo->colors) pc += geo->numVertices*4;
+		for(int32 i = 0; i < geo->numTexCoordSets; i++)
+			if(geo->texCoords[i]) pc += geo->numVertices*8;
+		if(geo->triangles) pc += geo->numTriangles*8;
+		m->pcBytes[k] += pc;
+	}
+	MeshHeader *mh = geo->meshHeader;
+	if(mh && mh->numMeshes && mh->getMeshes()[0].indices)
+		m->indexListBytes[k] += mh->totalIndices*sizeof(uint16);
+	if(skin){
+		if(skin->weights)
+			m->weightBytes += geo->numVertices*20;
+		m->boneBytes += skin->numBones*64;
+	}
+}
+
+// a skinned one (pspmodel.h, NativeSkinHead): its batches are what
+// skinInstanceCB would have made
+static Stream*
+readNativeSkinned(Stream *stream, Geometry *geo, uint32 length)
+{
+	NativeSkinHead h;
+	uint32 left = length - 8;
+	if(left < sizeof(h)){
+		stream->seek(left);
+		nativeStats[2]++;
+		return stream;
+	}
+	stream->read8(&h, sizeof(h));
+	left -= sizeof(h);
+	if(!nativeSkinHeadValid(&h, length)){
+		stream->seek(left);
+		nativeStats[2]++;
+		return stream;
+	}
+	InstanceDataHeader *header = rwNewT(InstanceDataHeader, 1, MEMDUR_EVENT | ID_GEOMETRY);
+	memset(header, 0, sizeof(InstanceDataHeader));
+	header->platform = PLATFORM_PSP;
+	header->tessJob = -1;
+	header->serialNumber = geo->meshHeader ? geo->meshHeader->serialNum : 0;
+	header->numMeshes = h.numMeshes;
+	header->primType = GU_TRIANGLES;
+	header->offUV = header->offColor = header->offNormal = header->offPos = -1;
+	header->compactPos = h.compactPos;
+	header->compactUV = h.compactUV;
+	header->posStep = h.posStep;
+	header->posCenter.x = h.posCenter[0];
+	header->posCenter.y = h.posCenter[1];
+	header->posCenter.z = h.posCenter[2];
+	header->uvOffset[0] = h.uvOffset[0];
+	header->uvOffset[1] = h.uvOffset[1];
+	header->uvRange[0] = h.uvRange[0];
+	header->uvRange[1] = h.uvRange[1];
+	header->totalNumVertex = h.numVertices;
+	header->totalNumIndex = 0;
+	header->inst = rwNewT(InstanceData, h.numMeshes, MEMDUR_EVENT | ID_GEOMETRY);
+	memset(header->inst, 0, h.numMeshes*sizeof(InstanceData));
+	bool ok = true;
+	for(uint32 i = 0; i < h.numMeshes; i++){
+		NativeSkinMesh m;
+		stream->read8(&m, sizeof(m));
+		InstanceData *inst = &header->inst[i];
+		uint32 mat = m.matIndex < (uint32)geo->matList.numMaterials ? m.matIndex : 0;
+		inst->material = geo->matList.numMaterials ? geo->matList.materials[mat] : nil;
+		inst->firstBatch = m.firstBatch;
+		inst->numBatches = m.numBatches;
+		inst->vertexAlpha = m.vertexAlpha;
+		if(inst->material == nil || m.firstBatch + m.numBatches > h.numBatches)
+			ok = false;
+	}
+	left -= h.numMeshes*sizeof(NativeSkinMesh);
+	header->numBatches = h.numBatches;
+	header->batches = h.numBatches ? (SkinBatch*)instMalloc(h.numBatches*sizeof(SkinBatch)) : nil;
+	header->indexBuffer = (uint16*)instMalloc16(h.indexBytes + 2);
+	header->vertexBuffer = (uint8*)instMalloc16(h.vertexBytes + 4);
+	if(header->indexBuffer == nil || header->vertexBuffer == nil || (h.numBatches && header->batches == nil)){
+		freeHeaderNow(header);
+		stream->seek(left);
+		if(ok)
+			nativeNoMemory = true;	// (the model doesn't load: the streaming tries again)
+		else
+			nativeStats[2]++;
+		return stream;
+	}
+	uint32 vtypes = 0;
+	for(uint32 i = 0; i < h.numBatches; i++){
+		NativeSkinBatch nb;
+		stream->read8(&nb, sizeof(nb));
+		SkinBatch *b = &header->batches[i];
+		memset(b, 0, sizeof(SkinBatch));
+		memcpy(b->bones, nb.bones, 8);
+		b->numBones = nb.numBones;
+		b->vertexType = nb.vertexType;
+		b->vertexOffset = nb.vertexOffset;
+		b->indexOffset = nb.indexOffset;
+		b->numVertices = nb.numIndices;	// (the index count, as instanced ones)
+		b->primType = nb.strip ? GU_TRIANGLE_STRIP : GU_TRIANGLES;
+		uint32 isz = (nb.vertexType & GU_INDEX_BITS) == GU_INDEX_8BIT ? 1 : 2;
+		// (the weight count is numBones-1 in the vertex type: 0 for a
+		// batch of one bone, Donald Love's in The Party; it's the weight
+		// format that says the vertices have weights)
+		if(nb.numBones == 0 || nb.numBones > 8 || nb.strip > 1 || (nb.vertexType & GU_WEIGHT_BITS) != GU_WEIGHT_8BIT ||
+		   (nb.vertexType & GU_WEIGHTS_BITS) != (uint32)GU_WEIGHTS(nb.numBones) ||
+		   nb.indexOffset + nb.numIndices*isz > h.indexBytes || nb.vertexOffset >= h.vertexBytes ||
+		   (nb.vertexOffset & 3) || (nb.indexOffset & 1))
+			ok = false;
+		vtypes |= nb.vertexType;
+		header->totalNumIndex += nb.numIndices;
+	}
+	left -= h.numBatches*sizeof(NativeSkinBatch);
+	if(!ok){
+		freeHeaderNow(header);
+		stream->seek(left);
+		nativeStats[2]++;
+		return stream;
+	}
+	stream->read8(header->indexBuffer, h.indexBytes);
+	stream->read8(header->vertexBuffer, h.vertexBytes);
+	header->nativeBytes = h.indexBytes + h.vertexBytes;
+	left -= h.indexBytes + h.vertexBytes;
+	if(left)
+		stream->seek(left);
+	// (a skinned vertex type: the clipping and splitting leave it alone)
+	header->vertexType = vtypes | GU_WEIGHTS_BITS;
+	header->stride = 0;
+	sceKernelDcacheWritebackRange(header->indexBuffer, h.indexBytes);
+	sceKernelDcacheWritebackRange(header->vertexBuffer, h.vertexBytes);
+	geo->instData = header;
+	nativeStats[0]++;
+	nativeStats[1] += length;
+	nativeSkinStats[0]++;
+	nativeSkinStats[1] += length;
+	return stream;
+}
+
+// The skin chunk of a skinned model ready for the GE: only the bones (the
+// weights are in its batches), pspmodel.h
+Stream*
+readNativeSkin(Stream *stream, int32, void *object, int32 offset)
+{
+	Geometry *geometry = (Geometry*)object;
+	uint32 length;
+	if(!findChunk(stream, ID_STRUCT, &length, nil) || length < 8)
+		return nil;
+	uint32 platform = stream->readU32();
+	uint8 hdr[4];
+	stream->read8(hdr, 4);
+	uint32 usedPad = (hdr[1] + 3) & ~3u;
+	if(platform != PLATFORM_PSP || length != 8 + usedPad + hdr[0]*64u){
+		// (not one of ours: no skin, the model isn't drawn)
+		stream->seek(length - 8);
+		return stream;
+	}
+	Skin *skin = rwNewT(Skin, 1, MEMDUR_EVENT | ID_SKIN);
+	*PLUGINOFFSET(Skin*, geometry, offset) = skin;
+	skin->init(hdr[0], hdr[1], 0);	// (no vertices: no weights and indices)
+	skin->numWeights = hdr[2];
+	if(hdr[1])
+		stream->read8(skin->usedBones, hdr[1]);
+	stream->seek(usedPad - hdr[1]);
+	if(hdr[0])
+		stream->read32(skin->inverseMatrices, hdr[0]*64);
+	skin->numMeshes = 0;
+	skin->rleSize = 0;
+	return stream;
+}
+
+Stream*
+readNativeData(Stream *stream, int32, void *object, int32, int32)
+{
+	Geometry *geo = (Geometry*)object;
+	uint32 length;
+	if(!findChunk(stream, ID_STRUCT, &length, nil))
+		return nil;
+	if(length < 8 + sizeof(NativeModelHead)){
+		stream->seek(length);
+		nativeStats[2]++;
+		return stream;
+	}
+	uint32 platform = stream->readU32();
+	uint32 version = stream->readU32();
+	if(platform == PLATFORM_PSP && version == NATIVE_SKIN_VERSION)
+		return readNativeSkinned(stream, geo, length);
+	NativeModelHead h;
+	stream->read8(&h, sizeof(h));
+	uint32 left = length - 8 - sizeof(h);
+	if(platform != PLATFORM_PSP || version != NATIVE_MODEL_VERSION ||
+	   !nativeModelHeadValid(&h, geo->matList.numMaterials, length)){
+		// (not drawn: the model needs converting again)
+		stream->seek(left);
+		nativeStats[2]++;
+		return stream;
+	}
+
+	InstanceDataHeader *header = rwNewT(InstanceDataHeader, 1, MEMDUR_EVENT | ID_GEOMETRY);
+	memset(header, 0, sizeof(InstanceDataHeader));
+	header->platform = PLATFORM_PSP;
+	header->tessJob = -1;
+	header->serialNumber = geo->meshHeader ? geo->meshHeader->serialNum : 0;
+	header->numMeshes = h.numMeshes;
+	header->primType = h.primType;
+	header->vertexType = h.vertexType;
+	header->stride = h.stride;
+	header->totalNumVertex = h.numVertices;
+	header->totalNumIndex = h.numIndices;
+	header->offUV = h.offUV;
+	header->offColor = h.offColor;
+	header->offNormal = h.offNormal;
+	header->offPos = h.offPos;
+	header->compactPos = h.compactPos;
+	header->compactUV = h.compactUV;
+	header->posStep = h.posStep;
+	header->posCenter.x = h.posCenter[0];
+	header->posCenter.y = h.posCenter[1];
+	header->posCenter.z = h.posCenter[2];
+	header->uvOffset[0] = h.uvOffset[0];
+	header->uvOffset[1] = h.uvOffset[1];
+	header->uvRange[0] = h.uvRange[0];
+	header->uvRange[1] = h.uvRange[1];
+	header->inst = rwNewT(InstanceData, h.numMeshes ? h.numMeshes : 1, MEMDUR_EVENT | ID_GEOMETRY);
+	memset(header->inst, 0, (h.numMeshes ? h.numMeshes : 1)*sizeof(InstanceData));
+	bool ok = true;
+	for(uint32 i = 0; i < h.numMeshes; i++){
+		NativeModelMesh m;
+		stream->read8(&m, sizeof(m));
+		InstanceData *inst = &header->inst[i];
+		uint32 mat = m.matIndex < (uint32)geo->matList.numMaterials ? m.matIndex : 0;
+		inst->material = geo->matList.numMaterials ? geo->matList.materials[mat] : nil;
+		inst->minVert = m.minVert;
+		inst->numVertices = m.numVertices;
+		inst->numIndex = m.numIndices;
+		inst->indexOffset = m.indexOffset;
+		inst->vertexAlpha = m.vertexAlpha;
+		if(inst->material == nil || m.indexOffset + m.numIndices > h.numIndices)
+			ok = false;
+	}
+	left -= h.numMeshes*sizeof(NativeModelMesh);
+	uint32 indexBytes = alignUp(h.numIndices*2, 4);
+	header->indexBuffer = (uint16*)instMalloc16(h.numIndices*2 + 2);
+	header->vertexBuffer = (uint8*)instMalloc16(h.numVertices*h.stride);
+	if(!ok || header->indexBuffer == nil || header->vertexBuffer == nil){
+		// no memory now (or a broken file): the model doesn't load; the
+		// streaming tries it again later
+		freeHeaderNow(header);
+		stream->seek(left);
+		if(ok)
+			nativeNoMemory = true;
+		else
+			nativeStats[2]++;
+		return stream;
+	}
+	stream->read8(header->indexBuffer, h.numIndices*2);
+	stream->seek(indexBytes - h.numIndices*2);
+	stream->read8(header->vertexBuffer, h.numVertices*h.stride);
+	left -= indexBytes + h.numVertices*h.stride;
+	if(left)
+		stream->seek(left);
+	sceKernelDcacheWritebackRange(header->indexBuffer, h.numIndices*2);
+	sceKernelDcacheWritebackRange(header->vertexBuffer, h.numVertices*h.stride);
+	header->nativeBytes = h.numIndices*2 + h.numVertices*h.stride;
+	geo->instData = header;
+	if(clipEnabled)
+		buildChunks(header);
+	nativeStats[0]++;
+	nativeStats[1] += length;
+	return stream;
 }
 
 #else

@@ -41,6 +41,65 @@ static uint32 pspThreadRunUs(void)
 }
 #define PSP_MIN_TRAFFIC_MODELS 4
 static bool IsCarModelLoadedForTraffic(int32 mi);
+// for the memory guard's log lines (psp.cpp): what was loading when an
+// allocation failed, and what the guard unloaded to make room
+volatile int pspConvertingModel = -1;
+volatile int pspLastRemovedModel = -1;
+struct PspLoadMark {
+	int prev;
+	PspLoadMark(int id) : prev(pspConvertingModel) { pspConvertingModel = id; }
+	~PspLoadMark() { pspConvertingModel = prev; }
+};
+#include "SimpleModelInfo.h"
+// A cutscene's models made ready for the GE as soon as they're loaded, not
+// at their first draw: right after loading, the big free pieces the clean-up
+// made are still there (from the reVC PSP port)
+bool pspPreInstanceWanted(int32 id);	// psp.cpp
+extern void pspLog(const char *str);
+extern int pspMemFailureCount(void);
+static RpAtomic*
+pspPreInstanceAtomic(RpAtomic *atomic, void *data)
+{
+	rw::Atomic *a = (rw::Atomic*)atomic;
+	if(a->geometry && a->geometry->instData == nil){
+		if(a->geometry->flags & rw::Geometry::NATIVE){
+			((int*)data)[1]++;	// ready for the GE but its data was refused: never drawn
+			return atomic;
+		}
+		a->getPipeline()->instance(a);
+		if(a->geometry->instData == nil)
+			((int*)data)[0]++;	// no memory: at its first draw then
+	}
+	return atomic;
+}
+static void
+pspPreInstance(int32 id)
+{
+	if(id >= STREAM_OFFSET_TXD || !pspPreInstanceWanted(id))
+		return;
+	CBaseModelInfo *mi = CModelInfo::GetModelInfo(id);
+	RwObject *obj = mi->GetRwObject();
+	if(obj == nil)
+		return;
+	int failed[2] = { 0, 0 };	// no memory, refused
+	if(RwObjectGetType(obj) == rpCLUMP)
+		RpClumpForAllAtomics((RpClump*)obj, pspPreInstanceAtomic, failed);
+	else if(mi->IsSimple()){
+		CSimpleModelInfo *smi = (CSimpleModelInfo*)mi;
+		for(int i = 0; i < smi->m_numAtomics; i++)
+			if(smi->m_atomics[i])
+				pspPreInstanceAtomic(smi->m_atomics[i], failed);
+	}
+	char b[128];
+	if(failed[0]){
+		snprintf(b, sizeof(b), "memory: %s not ready to draw (%d parts found no memory): at its first draw\n", mi->GetModelName(), failed[0]);
+		pspLog(b);
+	}
+	if(failed[1]){
+		snprintf(b, sizeof(b), "MODELS %s: %d parts made for the GE couldn't be read (convert the game data again): not drawn\n", mi->GetModelName(), failed[1]);
+		pspLog(b);
+	}
+}
 #endif
 #ifdef FIX_BUGS
 #include "Replay.h"
@@ -536,6 +595,9 @@ CStreaming::ConvertBufferToObject(int8 *buf, int32 streamId)
 	CBaseModelInfo *mi;
 	bool success;
 
+#ifdef PSP
+	PspLoadMark pspMark(streamId);
+#endif
 	startTime = CTimer::GetCurrentTimeInCycles() / CTimer::GetCyclesPerMillisecond();
 
 	cdsize = ms_aInfoForModel[streamId].GetCdSize();
@@ -674,6 +736,10 @@ CStreaming::ConvertBufferToObject(int8 *buf, int32 streamId)
 #endif
 	}
 
+#ifdef PSP
+	if(ms_aInfoForModel[streamId].m_loadState == STREAMSTATE_LOADED)
+		pspPreInstance(streamId);
+#endif
 	endTime = CTimer::GetCurrentTimeInCycles() / CTimer::GetCyclesPerMillisecond();
 	timeDiff = endTime - startTime;
 	if(timeDiff > 5){
@@ -696,6 +762,9 @@ CStreaming::FinishLoadingLargeFile(int8 *buf, int32 streamId)
 	CBaseModelInfo *mi;
 	bool success;
 
+#ifdef PSP
+	PspLoadMark pspMark(streamId);
+#endif
 	startTime = CTimer::GetCurrentTimeInCycles() / CTimer::GetCyclesPerMillisecond();
 
 	if(ms_aInfoForModel[streamId].m_loadState != STREAMSTATE_STARTED){
@@ -748,6 +817,9 @@ CStreaming::FinishLoadingLargeFile(int8 *buf, int32 streamId)
 
 	UpdateMemoryUsed();	// directly after pop on PS2
 
+#ifdef PSP
+	pspPreInstance(streamId);
+#endif
 	endTime = CTimer::GetCurrentTimeInCycles() / CTimer::GetCyclesPerMillisecond();
 	timeDiff = endTime - startTime;
 	if(timeDiff > 5){
@@ -973,6 +1045,9 @@ CStreaming::RemoveModel(int32 id)
 
 	if(ms_aInfoForModel[id].m_loadState == STREAMSTATE_NOTLOADED)
 		return;
+#ifdef PSP
+	pspLastRemovedModel = id;
+#endif
 
 	if(ms_aInfoForModel[id].m_loadState == STREAMSTATE_LOADED){
 		if(id < STREAM_OFFSET_TXD)
@@ -1241,6 +1316,120 @@ IsCarModelLoadedForTraffic(int32 mi)
 }
 #endif
 
+#ifdef PSP
+// When the heap runs short (the memory guard, the free-memory checks in
+// psp.cpp): unused LOD models and LOD texture dictionaries go first, the
+// least recently used of them first. They are only drawn far away, are
+// quick to load again, and the memory goes to what's about to be drawn
+// close by instead of to the oldest model in the list (from the reVC PSP port)
+int32 CStreaming::ms_numLodsRemovedForMemory;
+
+static bool
+IsLodName(const char *name)
+{
+	return name && (name[0] == 'L' || name[0] == 'l') && (name[1] == 'O' || name[1] == 'o') &&
+	       (name[2] == 'D' || name[2] == 'd');
+}
+
+bool
+CStreaming::RemoveLeastUsedLodModel(void)
+{
+	CStreamingInfo *si;
+	int streamId;
+
+	for(si = ms_endLoadedList.m_prev; si != &ms_startLoadedList; si = si->m_prev){
+		streamId = si - ms_aInfoForModel;
+		if(streamId < STREAM_OFFSET_TXD){
+			CBaseModelInfo *mi = CModelInfo::GetModelInfo(streamId);
+			if(mi && mi->IsSimple() && IsLodName(mi->GetModelName()) &&
+			   mi->GetNumRefs() == 0){
+				RemoveModel(streamId);
+				ms_numLodsRemovedForMemory++;
+				return true;
+			}
+		}else{
+			int txd = streamId - STREAM_OFFSET_TXD;
+			if(IsLodName(CTxdStore::GetTxdName(txd)) && CTxdStore::GetNumRefs(txd) == 0 &&
+			   !IsTxdUsedByRequestedModels(txd)){
+				RemoveModel(streamId);
+				ms_numLodsRemovedForMemory++;
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+// the models of the zone's ped group that are in memory
+int
+CStreaming::PspZonePedsInMemory(void)
+{
+	int n = 0;
+	if(ms_currentPedGrp != -1)
+		for(int i = 0; i < NUMMODELSPERPEDGROUP; i++){
+			int mi = CPopulation::ms_pPedGroups[ms_currentPedGrp].models[i];
+			if(mi != -1 && HasModelLoaded(mi))
+				n++;
+		}
+	return n;
+}
+
+// one model or txd to make room in the heap: an unused LOD first
+bool
+CStreaming::RemoveModelForMemory(void)
+{
+	return RemoveLeastUsedLodModel() || RemoveLeastUsedModel();
+}
+
+// Batch loads (loading a scene or a save, cutscene objects): the biggest
+// file that's ready goes first, while the big free pieces of the heap are
+// still there, instead of the next one on the disc (seeking costs next to
+// nothing on a memory stick). The rules are GetNextFileOnCd's.
+int32
+CStreaming::GetBiggestReadyFile(bool priority)
+{
+	CStreamingInfo *si, *next;
+	int streamId, best = -1;
+	uint32 posn, size, bestSize = 0;
+
+	for(si = ms_startRequestedList.m_next; si != &ms_endRequestedList; si = next){
+		next = si->m_next;
+		streamId = si - ms_aInfoForModel;
+
+		if(priority && ms_numPriorityRequests != 0 && !si->IsPriority())
+			continue;
+
+		if(streamId < STREAM_OFFSET_TXD){
+			int txdId = CModelInfo::GetModelInfo(streamId)->GetTxdSlot();
+			CStreamingInfo *ti = &ms_aInfoForModel[txdId + STREAM_OFFSET_TXD];
+			if(ti->m_loadState != STREAMSTATE_LOADED && ti->m_loadState != STREAMSTATE_READING){
+				ReRequestTxd(txdId);
+				continue;
+			}
+		}
+
+		if(ms_aInfoForModel[streamId].GetCdPosnAndSize(posn, size)){
+			if(best == -1 || size > bestSize){
+				best = streamId;
+				bestSize = size;
+			}
+		}else{
+			// empty file
+			DecrementRef(streamId);
+			si->RemoveFromList();
+			si->m_loadState = STREAMSTATE_LOADED;
+		}
+	}
+
+	if(best == -1 && ms_numPriorityRequests != 0){
+		// try non-priority files
+		ms_numPriorityRequests = 0;
+		best = GetBiggestReadyFile(false);
+	}
+	return best;
+}
+#endif
+
 void
 CStreaming::RemoveAllUnusedModels(void)
 {
@@ -1456,7 +1645,21 @@ CStreaming::LoadInitialVehicles(void)
 {
 	int id;
 
+#ifdef PSP
+	// The restart that loads a save comes here with the list still filled:
+	// the count went back to 0 but the slots didn't, and later loads found
+	// no free slot. Keep the models still loaded in the list, and count them.
 	ms_numVehiclesLoaded = 0;
+	for(int i = 0; i < MAXVEHICLESLOADED; i++){
+		int id = ms_vehiclesLoaded[i];
+		if(id != -1 && ms_aInfoForModel[id].m_loadState == STREAMSTATE_LOADED)
+			ms_numVehiclesLoaded++;
+		else
+			ms_vehiclesLoaded[i] = -1;
+	}
+#else
+	ms_numVehiclesLoaded = 0;
+#endif
 	ms_lastVehicleDeleted = 0;
 
 	if(CModelInfo::GetModelInfo("taxi", &id))
@@ -2136,8 +2339,17 @@ CStreaming::LoadAllRequestedModels(bool priority)
 	FlushChannels();
 	imgOffset = GetCdImageOffset(CdStreamGetLastPosn());
 
+#ifdef PSP
+	// for the log: how the batch went (only the bigger ones)
+	struct { int files, failures; uint32 minSize, maxSize, startUs; } batch =
+		{ 0, pspMemFailureCount(), UINT32_MAX, 0, pspTimeUs() };
+#endif
 	while(ms_endRequestedList.m_prev != &ms_startRequestedList){
+#ifdef PSP
+		streamId = pspTune.batchDiscOrder ? GetNextFileOnCd(0, priority) : GetBiggestReadyFile(priority);
+#else
 		streamId = GetNextFileOnCd(0, priority);
+#endif
 		if(streamId == -1)
 			break;
 
@@ -2145,6 +2357,11 @@ CStreaming::LoadAllRequestedModels(bool priority)
 		DecrementRef(streamId);
 
 		if(ms_aInfoForModel[streamId].GetCdPosnAndSize(posn, size)){
+#ifdef PSP
+			batch.files++;
+			if(size < batch.minSize) batch.minSize = size;
+			if(size > batch.maxSize) batch.maxSize = size;
+#endif
 			do
 				status = CdStreamRead(0, ms_pStreamingBuffer[0], imgOffset+posn, size);
 			while(CdStreamSync(0) || status == STREAM_NONE);
@@ -2166,6 +2383,16 @@ CStreaming::LoadAllRequestedModels(bool priority)
 		}
 	}
 
+#ifdef PSP
+	if(batch.files >= 8){
+		char b[192];
+		snprintf(b, sizeof(b), "streaming: batch load of %d files, %s (%u KB down to %u KB), %u ms, %d failed allocations\n",
+			batch.files, pspTune.batchDiscOrder ? "in disc order" : "biggest first",
+			(unsigned)(batch.maxSize * CDSTREAM_SECTOR_SIZE / 1024), (unsigned)(batch.minSize * CDSTREAM_SECTOR_SIZE / 1024),
+			(unsigned)((pspTimeUs() - batch.startUs) / 1000), pspMemFailureCount() - batch.failures);
+		pspLog(b);
+	}
+#endif
 	ms_bLoadingBigModel = false;
 	for(i = 0; i < 4; i++){
 		ms_channel[1].streamIds[i] = -1;
@@ -2891,3 +3118,17 @@ CStreaming::PrintStreamingBufferState()
 	}
 	CTimer::Update();
 }
+
+#ifdef PSP
+// a stream id's name for the log (psp.cpp)
+void
+pspStreamName(int id, char *b, int n)
+{
+	if(id < 0 || id >= NUMSTREAMINFO)
+		snprintf(b, n, "none");
+	else if(id < STREAM_OFFSET_TXD)
+		snprintf(b, n, "%s", CModelInfo::GetModelInfo(id) ? CModelInfo::GetModelInfo(id)->GetModelName() : "?");
+	else
+		snprintf(b, n, "%s.txd", CTxdStore::GetTxdName(id - STREAM_OFFSET_TXD));
+}
+#endif

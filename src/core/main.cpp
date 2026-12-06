@@ -78,6 +78,9 @@
 #ifdef PSP
 #include "../skel/psp/psptune.h"
 #endif
+#ifdef PSP
+uint32 pspAudioGameUs;	// DMAudio.Service on the game thread (PROF audio)
+#endif
 #endif
 
 GlobalScene Scene;
@@ -1547,6 +1550,10 @@ Render2dStuff(void)
 	extern void pspCheatMenuDraw(void);
 	pspCheatMenuDraw();
 #endif
+#ifdef PSP
+	extern void pspRamCounterDraw(void);
+	pspRamCounterDraw();	// ram_counter in psp_settings.txt
+#endif
 	POP_RENDERGROUP();
 }
 
@@ -1887,7 +1894,13 @@ Idle(void *arg)
 			CGame::Process();
 			TheCamera.UpdateAverageSpeed();
 			CPointLights::EndLogicalFrame();
+#ifdef PSP
+			unsigned int pspAu0 = pspTimeUs();
 			DMAudio.Service();
+			pspAudioGameUs += pspTimeUs() - pspAu0;
+#else
+			DMAudio.Service();
+#endif
 		}
 		CTimer::SetTimeStepForRender();
 #ifndef PSP_NO_INTERPOLATION

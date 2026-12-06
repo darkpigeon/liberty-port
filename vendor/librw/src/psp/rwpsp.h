@@ -14,6 +14,7 @@ struct EngineOpenParams
 
 namespace psp {
 extern uint32 t4Expanded, t4Kept;
+extern uint32 sharedTexHits, sharedTexBytesSaved, sharedTexLive;	// shared textures (psp.cpp)
 extern int32 fxTest;
 extern int32 im2DThrough;
 // baked models
@@ -61,7 +62,8 @@ struct PspRaster
 	uint8 swizzled;
 	uint8 hasAlpha;
 	uint8 ownsData;
-	uint8 vram;		// data lives in VRAM (camera texture)
+	uint8 vram;		// data lives in VRAM (rasterToVram)
+	void *shared;		// SharedTexture holding data/palette (ownsData is 0 then), see psp.cpp
 };
 
 extern int32 nativeRasterOffset;
@@ -137,7 +139,10 @@ struct SkinBatch
 	uint8  bones[8];	// hierarchy bone index for each GE bone slot
 	uint32 numBones;
 	uint32 vertexOffset;	// byte offset into vertex buffer
-	uint32 numVertices;
+	uint32 numVertices;	// (the index count once instanced)
+	uint32 vertexType;	// GU vertex type of this batch's draw (weights, index format)
+	uint32 indexOffset;	// byte offset into index buffer
+	uint32 primType;	// GU_TRIANGLES or GU_TRIANGLE_STRIP
 };
 
 struct InstanceDataHeader : rw::InstanceDataHeader
@@ -168,6 +173,15 @@ struct InstanceDataHeader : rw::InstanceDataHeader
 	uint32      bakeNext;	// slot to replace next
 	uint32      bakeRecords;	// recorded this epoch (a model that never repeats itself stops)
 	uint32      bakeRecEpoch;
+	// vertex layout (offsets in bytes, -1: not there) and the compact
+	// formats (see makeLayout in psppipe.cpp): 16 bit positions are
+	// posCenter + q*posStep, 16 bit UVs are uvOffset + q/32767*uvRange
+	int8        offUV, offColor, offNormal, offPos;
+	uint8       compactPos, compactUV;
+	float32     posStep;
+	V3d         posCenter;
+	float32     uvOffset[2], uvRange[2];
+	uint32      nativeBytes;	// read ready for the GE (converter): its GE buffers' bytes, else 0
 };
 
 class ObjPipeline : public rw::ObjPipeline
@@ -191,6 +205,25 @@ void initSkin(void);
 void initMatFX(void);
 
 void *destroyNativeData(void *object, int32, int32);
+Stream *readNativeData(Stream *stream, int32 len, void *object, int32, int32);	// models ready for the GE (pspmodel.h)
+extern uint32 nativeStats[3];
+extern bool nativeNoMemory;	// (set by readNativeData, geometry.cpp fails the read)
+Stream *readNativeSkin(Stream *stream, int32 len, void *object, int32 offset);	// their skin chunk (bones only)
+extern uint32 nativeSkinStats[2];	// skinned ones read, their bytes
+// What the loaded models take, to log (psp.cpp, psPrintMemory): [0] static
+// ones, [1] skinned ones (people)
+struct ModelMemory
+{
+	uint32 models[2];	// geometries
+	uint32 readyMade[2];	// of them, read ready for the GE (converter)
+	uint32 waiting[2];	// of them, not drawn yet (no GE copy)
+	uint32 geBytes[2];	// GE copies: vertices, indices, skin batches
+	uint32 pcBytes[2];	// PC arrays still in memory (models not drawn yet)
+	uint32 indexListBytes[2];	// the PC files' index lists, kept after the first draw
+	uint32 weightBytes;	// skinned: per-vertex bone weights and indices, kept
+	uint32 boneBytes;	// skinned: inverse bone matrices
+};
+void addModelMemory(Geometry *geo, ModelMemory *m);
 
 #ifdef RW_PSP
 
@@ -278,7 +311,12 @@ void getClipCamera(float32 *view16, float32 *projX, float32 *projY, float32 *nea
 extern uint32 camSerial;	// changes with every camera update
 extern uint32 clipStats[10];	// atomics checked, atomics clipped, triangles clipped, triangles dropped, vertices transformed, areas checked, areas partly in
 extern int32 clipEnabled;	// CPU clipping of triangles the GE would drop (holes)
+extern int32 compactVertices;	// 16 bit positions/UVs for world models (psppipe.cpp)
+extern uint32 compactStats[3];	// models with 16 bit positions, with 16 bit UVs, vertex bytes saved
 void invalidateLightingCache(void);
+void forgetGeState(void);	// GE state was set behind the device's caches
+extern float32 envMapFadeStart, envMapFadeEnd;	// the cars' shine fades out between (metres)
+extern uint32 envStats[3];	// models with a shine drawn, meshes, models too far (log)
 void drawArray(int32 prim, int32 vtype, int32 count, const void *indices, const void *vertices);
 Image *grabFrameBuffer(void);
 void motionBlur(int32 alpha);
@@ -287,8 +325,24 @@ void geRecover(void);	// cancel a hung GE (watchdog)	// VCS style trails, before
 extern uint32 frameCounter;
 extern uint32 drawCalls;
 void geDeferFree(void *rwmem);	// free once the GE is done with the frames in flight
+void disableDiffuseLights(void);	// ambient only (models without normals, compact positions)
+void bakeInvalidate(void);	// a texture or vertex buffer address changed: recorded draws are out of date
 bool32 geFlushFreesNow(void);	// (low memory) wait for the GE and free them now
+uint8 *vramTexAlloc(uint32 size);	// VRAM for a texture's pixels (nil: doesn't fit)
+void vramTexDeferFree(void *p);	// given back once the GE is done with it
+bool32 isVramTex(const void *p);
+extern uint32 vramTexUsed, vramTexPeak, vramTexFree, vramTexDialogDamage;	// (log)
+void overlayInvalidate(void);	// the HUD's recorded commands are out of date
+int32 rasterToVram(Raster *raster);	// move its pixels into VRAM: the bytes moved, 0 if not (psp.cpp)
+extern uint32 vramTexMoved, vramTexSkipped;	// textures moved, ones that stayed (log)
 extern uint32 vertsDrawn;
+// a model whose GE copy found no memory is drawn later (psp.cpp makes room
+// at the end of the frame): starved = frames to retry quietly, failedBytes =
+// the last request, set when it happens; mallocQuiet > 0: psp.cpp's
+// malloc doesn't call the memory guard
+// (one struct: separate small globals overflowed the 64 KB small-data area)
+struct InstanceStarve { int32 starved; uint32 failedBytes, failures; volatile int32 mallocQuiet; };
+extern InstanceStarve instanceStarve;
 extern uint32 instanceBudgetUs, instanceUsedUs, instanceDeferred;	// first-draw conversion time per frame	// vertices sent to the GE this frame
 extern uint32 geWaitUs;	// time the CPU waited for the GE to finish the previous frame (accumulates)
 extern uint32 lastFrameVerts, lastFrameDraws;

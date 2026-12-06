@@ -1,11 +1,14 @@
 // Sony PSP sample manager.
 //
+// (From the reVC PSP port, adapted to GTA III: radio, cutscene music and
+//  mission speech are the PC's WAV and MP3 streams.)
 //  - Sound effects come from AUDIO/SFX.RAW (+ SFX.SDT). The PC game keeps the
 //    whole effects bank in RAM; that doesn't fit on the PSP, so samples are
-//    loaded on demand into a small LRU cache (pspTune.sfxCacheKB).
-//  - Radio, cutscene music and mission speech are streams: GTA III's PC files
-//    are WAV (PCM or IMA ADPCM, decoded here) and MP3 (cutscenes, decoded on
-//    the Media Engine with sceAudiocodec) - all read by a decoder thread.
+//    loaded on demand into a small LRU cache (pspTune.sfxCacheKB); with
+//    sfx_adpcm kept as 4-bit ADPCM (encoded while loading, see SFXA_BLOCK),
+//    or read already encoded from AUDIO/SFX.ADP if the converter made it.
+//  - Radio, cutscene and mission speech are MP3 streams (.ADF = MP3 xor 0x22),
+//    decoded on the Media Engine with sceAudiocodec by a decoder thread.
 //  - A mixer thread mixes all channels and streams into one 44.1 kHz stereo
 //    hardware channel.
 //  - 3D positioning is done by the game's own audio manager
@@ -18,6 +21,7 @@
 #include <pspkernel.h>
 #include <pspaudio.h>
 #include <pspaudiocodec.h>
+#include "sfxadpcm.h"	// (shared with the converter, utils/pspconv)
 #include <psputility.h>
 #include <malloc.h>
 #include <string.h>
@@ -52,6 +56,8 @@ logf(const char *fmt, int a = 0, int b = 0, int c = 0)
 	pspLog(buf);
 }
 
+extern const char *pspUserPath(const char *name);
+
 static void
 fixPath(char *dst, const char *src, int size)
 {
@@ -74,6 +80,11 @@ fixPath(char *dst, const char *src, int size)
 static SceUID mixLock = -1;
 static inline void lockMix(void) { if(mixLock >= 0) sceKernelWaitSema(mixLock, 1, NULL); }
 static inline void unlockMix(void) { if(mixLock >= 0) sceKernelSignalSema(mixLock, 1); }
+// the effects cache: the decoder thread loads and evicts, the game thread
+// may empty it (pspSfxCacheFlush) before a cutscene
+static SceUID cacheLock[2] = { -1, -1 };	// ([0]; an array: the 64 KB small-data area is full)
+static inline void lockCache(void) { if(cacheLock[0] >= 0) sceKernelWaitSema(cacheLock[0], 1, NULL); }
+static inline void unlockCache(void) { if(cacheLock[0] >= 0) sceKernelSignalSema(cacheLock[0], 1); }
 
 //
 // Sample data
@@ -81,6 +92,12 @@ static inline void unlockMix(void) { if(mixLock >= 0) sceKernelSignalSema(mixLoc
 
 static SceUID sfxFile = -1;
 static int32 sfxFileSize;
+// AUDIO/SFX.ADP (the converter's: every sample already 4-bit ADPCM, see
+// sfxadpcm.h) instead of SFX.RAW: a quarter of the reading and none of the
+// encoding while loading. Used with sfx_adpcm, or when there's no SFX.RAW.
+static bool sfxFromAdp;
+static uint32 *sfxAdpOffset;	// where each sample starts in it
+static const char *sfxPath = "AUDIO/SFX.RAW";
 
 struct CachedSample
 {
@@ -91,23 +108,48 @@ struct CachedSample
 };
 static CachedSample *sampleCache;	// TOTAL_AUDIO_SAMPLES entries
 static uint32 cacheUsed, cacheBudget;
+// sound effects in the cache now, in KB (the PSP-1000's streaming budget
+// leaves the whole cache aside, so the measured game data mustn't count it)
+int pspSfxCacheUsedKB(void) { return (int)(cacheUsed/1024); }
 static uint32 cacheClock;
 
-static uint8 *pedSlotData;		// MAX_PEDSFX * PED_BLOCKSIZE
+static uint8 *pedSlotData;		// MAX_PEDSFX * pedSlotBytes
+static uint32 pedSlotBytes;		// PED_BLOCKSIZE as kept (sfx_adpcm: a quarter)
 static int32 nPedSlotSfx[MAX_PEDSFX];
 static uint8 nCurrentPedSlot;
+
+// For the "PROF audio" line (pspAudioProfLine, every 60 frames)
+static uint32 profLoaded, profLoadedBytes, profStickUs, profEvicted;
+static uint32 profLoadCpuUs, profMusicCpuUs;	// the decoder thread's own CPU: loading, music
+static uint32 profMixBlocks, profMixChannels;	// mix rounds, sounds mixed in them
+// a thread's own CPU time so far in microseconds (0: the calling thread)
+static uint32
+threadCpuUs(SceUID th)
+{
+	if(th < 0)
+		return 0;
+	SceKernelThreadRunStatus st;
+	memset(&st, 0, sizeof(st));
+	st.size = sizeof(st);
+	if(sceKernelReferThreadRunStatus(th, &st) < 0)
+		return 0;
+	return st.runClocks.low;
+}
 
 static bool
 readSfx(uint32 offset, void *dst, uint32 size)
 {
 	if(sfxFile < 0)
 		return false;
-	if(sceIoLseek32(sfxFile, offset, PSP_SEEK_SET) == (int)offset &&
-	   sceIoRead(sfxFile, dst, size) == (int)size)
+	uint32 t0 = sceKernelGetSystemTimeLow();
+	bool ok = sceIoLseek32(sfxFile, offset, PSP_SEEK_SET) == (int)offset &&
+	   sceIoRead(sfxFile, dst, size) == (int)size;
+	profStickUs += sceKernelGetSystemTimeLow() - t0;
+	if(ok)
 		return true;
 	// after sleep mode the PSP's open files are dead: open it again
 	sceIoClose(sfxFile);
-	sfxFile = sceIoOpen("AUDIO/SFX.RAW", PSP_O_RDONLY, 0);
+	sfxFile = sceIoOpen(sfxPath, PSP_O_RDONLY, 0);
 	if(sfxFile < 0)
 		return false;
 	return sceIoLseek32(sfxFile, offset, PSP_SEEK_SET) == (int)offset &&
@@ -132,6 +174,15 @@ struct MixChannel
 	uint32 volume, pan;	// as set by the game
 	int32 sfx;		// sample id
 	volatile bool playing;
+	// a sample that wasn't in the cache yet: the channel waits for it (data
+	// nil, playing once started) and the mixer starts it when it's loaded,
+	// a few frames late, instead of the sound being lost (-1: not waiting)
+	int32 waitSfx;
+	int32 waitBlocks;	// mixer blocks left to wait (counted once started)
+	// sfx_adpcm: data is 4-bit ADPCM; the block of it being played, decoded
+	// (mixer thread only; blkNo -1 = none), plus the next block's first sample
+	int32 blkNo;
+	int16 dec[128+1];
 };
 static MixChannel channels[NUM_CHANNELS];
 
@@ -150,7 +201,14 @@ updateChannelVolume(cSampleManager *sm, MixChannel *c, uint8 effectsVol, uint8 f
 // Streams
 //
 
-#define STREAM_RING	(64*1024)	// stereo frames: 1.5 s of 44.1 kHz, room for a slow memory stick read
+// The decoded ring holds stereo frames at the output rate (OUT_RATE: the
+// decoder converts while it fills it), music_buffer_ms of them rounded up to
+// a power of two: what plays while the decoder thread waits for a slow
+// memory stick read. It used to hold 64K frames at the file's own rate
+// (1.5 - 2 s) in all three streams: 768 KB of the PSP-1000's 15 MB, now
+// 96 KB there (8K frames, 0.5 s of 16 kHz).
+static uint32 ringFrames = 64*1024;
+#define STREAM_RING ringFrames
 #define STREAM_READBUF	(16*1024)
 #define MP3_MAX_FRAME	2881
 
@@ -176,17 +234,22 @@ struct MixStream
 	bool opened, decoding, eof, loop;
 	volatile bool playing, paused;
 	uint32 startMS;		// position of the first decoded sample
-	uint64 framesPlayed;	// output position in source sample frames
+	uint64 framesPlayed;	// frames played, at OUT_RATE
 	// codec
 	unsigned long codec[65] __attribute__((aligned(64)));
 	bool codecReady;
 	uint8 *inBuf;		// compressed data window
 	uint32 inLen, inOff;
 	int16 *pcmFrame;	// one decoded frame, stereo
-	// decoded ring (stereo frames at sampleRate)
+	// decoded ring (stereo frames at OUT_RATE)
 	int16 *ring;
 	volatile uint32 ringWrite, ringRead;	// in frames, wrap at STREAM_RING
 	uint32 frac;
+	// rate conversion on the way into the ring (decoder thread)
+	uint32 rsStep;		// source frames per output frame, 16.16
+	uint32 rsPos;
+	int32 rsAccL, rsAccR, rsN;	// (fewer out than in: frames being averaged)
+	int32 rsPrevL, rsPrevR;		// (more out than in: the last source frame)
 	int32 volL, volR;
 	uint32 volume, pan;
 	bool effectFlag;
@@ -200,6 +263,7 @@ struct MixStream
 	volatile bool pending;	// a request is waiting (game view: "opening")
 };
 enum { REQ_OPEN = 1, REQ_CLOSE = 2 };
+static void resetResampler(MixStream *s);
 static MixStream streams[MAX_STREAMS];
 static uint32 nStreamLength[TOTAL_STREAMED_SOUNDS];
 static bool codecModuleLoaded;
@@ -224,6 +288,11 @@ struct IoReq { int type; uint32 sfx; int32 slot; };
 #define IOQ_SIZE 64
 static IoReq ioQueue[IOQ_SIZE];
 static volatile uint32 ioHead, ioTail;
+// wakes the decoder thread as soon as there's something to read or a
+// stream to open (it used to look every 10 ms: a sound waited up to 10 ms
+// more before its file was read)
+static SceUID ioWake = -1;
+static inline void wakeDecoder(void) { if(ioWake >= 0) sceKernelSignalSema(ioWake, 1); }
 static bool
 ioPut(int type, uint32 sfx, int32 slot)
 {
@@ -235,6 +304,7 @@ ioPut(int type, uint32 sfx, int32 slot)
 	ioQueue[h].slot = slot;
 	__sync_synchronize();
 	ioHead = (h + 1) & (IOQ_SIZE-1);
+	wakeDecoder();
 	return true;
 }
 static volatile int32 pendingPedComment = -1;
@@ -528,6 +598,7 @@ openStream(MixStream *s, uint32 track)
 	s->framesPlayed = 0;
 	s->ringRead = s->ringWrite = 0;
 	s->frac = 0;
+	resetResampler(s);
 	s->eof = false;
 	s->paused = false;
 	s->decoding = true;
@@ -559,6 +630,7 @@ seekStreamMS(MixStream *s, uint32 ms)
 	seekBytes(s, pos);
 	s->ringRead = s->ringWrite = 0;
 	s->frac = 0;
+	resetResampler(s);
 	s->startMS = ms;
 	s->framesPlayed = 0;
 	unlockMix();
@@ -612,6 +684,7 @@ postStreamRequest(MixStream *s, int op, uint32 track, uint32 pos, bool play, boo
 	s->reqPlay = play;
 	s->reqLoop = loop;
 	s->pending = true;
+	wakeDecoder();
 	s->reqSerial++;
 	unlockReq();
 	// stop the old sound right away (the mixer lock is only held while mixing)
@@ -628,38 +701,167 @@ ringFill(MixStream *s)
 }
 
 static inline void
-ringPut(MixStream *s, uint32 &w, int16 l, int16 r)
+ringPutOut(MixStream *s, uint32 &w, int32 l, int32 r)
 {
-	s->ring[w*2] = l;
-	s->ring[w*2+1] = r;
+	s->ring[w*2] = (int16)l;
+	s->ring[w*2+1] = (int16)r;
 	w = (w + 1) & (STREAM_RING - 1);
 }
 
-static const int imaSteps[89] = {
-	7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
-	50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230,
-	253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963,
-	1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327,
-	3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487,
-	12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767
-};
-static const int imaIndex[16] = { -1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8 };
-
-static inline int16
-imaNibble(int nib, int &pred, int &idx)
+static void
+resetResampler(MixStream *s)
 {
-	int step = imaSteps[idx];
-	int diff = step >> 3;
-	if(nib & 1) diff += step >> 2;
-	if(nib & 2) diff += step >> 1;
-	if(nib & 4) diff += step;
-	if(nib & 8) pred -= diff; else pred += diff;
-	if(pred > 32767) pred = 32767;
-	if(pred < -32768) pred = -32768;
-	idx += imaIndex[nib];
-	if(idx < 0) idx = 0;
-	if(idx > 88) idx = 88;
-	return (int16)pred;
+	s->rsStep = s->sampleRate ? (uint32)(((uint64)s->sampleRate << 16) / OUT_RATE) : 0x10000;
+	if(s->rsStep == 0) s->rsStep = 1;
+	s->rsPos = 0;
+	s->rsAccL = s->rsAccR = s->rsN = 0;
+	s->rsPrevL = s->rsPrevR = 0;
+}
+
+// one decoded source frame into the ring, converted to OUT_RATE
+static inline void
+ringPut(MixStream *s, uint32 &w, int16 l, int16 r)
+{
+	uint32 step = s->rsStep;
+	if(step == 0x10000){
+		ringPutOut(s, w, l, r);
+	}else if(step >= 0x18000){
+		// far fewer frames out than in (32 or 44.1 kHz music to 16 kHz): each
+		// output frame is the average of the source frames it covers (a
+		// little low-pass against the high notes coming back as noise)
+		s->rsAccL += l;
+		s->rsAccR += r;
+		s->rsN++;
+		s->rsPos += 0x10000;
+		if(s->rsPos >= step){
+			s->rsPos -= step;
+			ringPutOut(s, w, s->rsAccL / s->rsN, s->rsAccR / s->rsN);
+			s->rsAccL = s->rsAccR = s->rsN = 0;
+		}
+	}else{
+		// more out than in, or nearly as many (48 -> 44.1 kHz: averaging 1 or
+		// 2 frames by turns would wobble): blended between the last source
+		// frame and this one
+		while(s->rsPos < 0x10000){
+			int32 t = s->rsPos >> 1;	// 0..32767
+			ringPutOut(s, w, s->rsPrevL + (((l - s->rsPrevL) * t) >> 15),
+				s->rsPrevR + (((r - s->rsPrevR) * t) >> 15));
+			s->rsPos += step;
+		}
+		s->rsPos -= 0x10000;
+		s->rsPrevL = l;
+		s->rsPrevR = r;
+	}
+}
+
+// ring frames that this many source frames can turn into
+static inline uint32
+ringRoomFor(MixStream *s, uint32 srcFrames)
+{
+	return (uint32)(((uint64)srcFrames << 16) / s->rsStep) + 2;
+}
+
+
+//
+// Sound effects and speech as 4-bit ADPCM (sfx_adpcm, the PSP-1000's default)
+//
+// SFX.RAW stays as it is: a sample is encoded while it's read into memory
+// (on the audio file thread: about 0.2 ms for a 20 KB sample) and decoded a
+// block at a time by the mixer; or, with the converter's SFX.ADP, read
+// already encoded (the codec: sfxadpcm.h, shared with the converter). A quarter of the memory: the sound cache
+// holds as much in about 200 KB as it did in 768 KB, the 7 pedestrian speech
+// slots take 147 KB instead of 553 KB. IMA ADPCM, blocks of 128 samples
+// that each start from their first sample stored whole and the step size:
+// any block can be decoded on its own (loops, a sound started part way).
+//   bytes 0-1 first sample, 2 step index, 3 unused, 4-67 127 nibbles + 1 pad
+//
+static bool sfxAdpcm;
+// the memory a sample of this many bytes (16-bit) takes as kept
+static inline uint32 storedSize(uint32 pcmBytes) { return sfxAdpcm ? sfxaBytes(pcmBytes / 2) : pcmBytes; }
+
+
+
+// one sample without touching the channel's decoded block (a loop's start)
+static int16
+sfxaPeek(const uint8 *data, uint32 pos)
+{
+	const uint8 *blk = data + pos / SFXA_BLOCK * SFXA_BYTES;
+	int pred = (int16)(blk[0] | blk[1] << 8);
+	int idx = blk[2] > 88 ? 88 : blk[2];
+	uint32 n = pos % SFXA_BLOCK;
+	for(uint32 i = 1; i <= n; i++){
+		uint32 k = i - 1;
+		imaNibble((blk[4 + (k >> 1)] >> ((k & 1) << 2)) & 15, pred, idx);
+	}
+	return pred;
+}
+
+// decode block b of the channel's sample, and the first sample after it
+static void
+sfxaLoadBlock(MixChannel *c, uint32 b)
+{
+	const uint8 *blk = (const uint8*)c->data + b * SFXA_BYTES;
+	sfxaDecodeBlock(blk, c->dec);
+	uint32 blocks = (c->length + SFXA_BLOCK - 1) / SFXA_BLOCK;
+	c->dec[SFXA_BLOCK] = b + 1 < blocks ? (int16)(blk[SFXA_BYTES] | blk[SFXA_BYTES + 1] << 8) : c->dec[SFXA_BLOCK - 1];
+	c->blkNo = b;
+}
+
+
+// read 16-bit samples from SFX.RAW and keep them as ADPCM (audio file thread)
+static int16 sfxaStage[64 * SFXA_BLOCK];	// 16 KB
+static bool readSfx(uint32 offset, void *dst, uint32 size);
+static bool
+readSfxAdpcm(uint32 offset, uint32 pcmBytes, uint8 *dst)
+{
+	uint32 n = pcmBytes / 2, done = 0;
+	int idx = 0;
+	while(done < n){
+		uint32 chunk = Min(n - done, (uint32)(64 * SFXA_BLOCK));
+		if(!readSfx(offset + done * 2, sfxaStage, chunk * 2))
+			return false;
+		if(done == 0)
+			idx = sfxaStartIndex(sfxaStage, chunk);
+		for(uint32 i = 0; i < chunk; i += SFXA_BLOCK)
+			sfxaEncodeBlock(sfxaStage + i, Min(chunk - i, (uint32)SFXA_BLOCK), dst + (done + i) / SFXA_BLOCK * SFXA_BYTES, idx);
+		done += chunk;
+	}
+	return true;
+}
+
+// SFX.ADP into 16-bit samples (16-bit sound, but no SFX.RAW)
+static bool
+readAdpAsPcm(uint32 offset, uint32 pcmBytes, int16 *dst)
+{
+	uint8 *stage = (uint8*)sfxaStage;	// (64 blocks of ADPCM fit many times)
+	uint32 n = pcmBytes / 2, done = 0;
+	int16 blk[SFXA_BLOCK];
+	while(done < n){
+		uint32 blocks = Min((n - done + SFXA_BLOCK - 1) / SFXA_BLOCK, (uint32)64);
+		if(!readSfx(offset + done / SFXA_BLOCK * SFXA_BYTES, stage, blocks * SFXA_BYTES))
+			return false;
+		for(uint32 b = 0; b < blocks; b++){
+			sfxaDecodeBlock(stage + b * SFXA_BYTES, blk);
+			uint32 m = Min(n - done, (uint32)SFXA_BLOCK);
+			memcpy(dst + done, blk, m * 2);
+			done += m;
+		}
+	}
+	return true;
+}
+
+// a sample into memory the way it's kept
+static bool
+loadSfxData(tSample *samples, uint32 nSfx, void *dst)
+{
+	uint32 pcmBytes = samples[nSfx].nSize;
+	profLoaded++;
+	profLoadedBytes += pcmBytes;
+	if(sfxFromAdp)
+		return sfxAdpcm ? readSfx(sfxAdpOffset[nSfx], dst, sfxaBytes(pcmBytes / 2)) :
+			readAdpAsPcm(sfxAdpOffset[nSfx], pcmBytes, (int16*)dst);
+	uint32 offset = samples[nSfx].nOffset;
+	return sfxAdpcm ? readSfxAdpcm(offset, pcmBytes, (uint8*)dst) : readSfx(offset, dst, pcmBytes);
 }
 
 // one IMA ADPCM block into the ring (needs samplesPerBlock free frames)
@@ -719,7 +921,7 @@ static void
 decodeWav(MixStream *s)
 {
 	if(s->type == STREAM_WAV_IMA){
-		while(STREAM_RING - 1 - ringFill(s) >= s->samplesPerBlock){
+		while(STREAM_RING - 1 - ringFill(s) >= ringRoomFor(s, s->samplesPerBlock)){
 			if(s->inLen - s->inOff < s->blockAlign)
 				refill(s);
 			if(s->inLen - s->inOff < s->blockAlign){
@@ -733,7 +935,7 @@ decodeWav(MixStream *s)
 		}
 	}else{
 		uint32 frameBytes = 2*s->channels;
-		while(STREAM_RING - 1 - ringFill(s) >= 1024){
+		while(STREAM_RING - 1 - ringFill(s) >= ringRoomFor(s, 1024)){
 			if(s->inLen - s->inOff < frameBytes)
 				refill(s);
 			uint32 avail = (s->inLen - s->inOff) / frameBytes;
@@ -768,7 +970,7 @@ decodeStream(MixStream *s)
 		decodeWav(s);
 		return;
 	}
-	while(STREAM_RING - 1 - ringFill(s) >= 1152){
+	while(STREAM_RING - 1 - ringFill(s) >= ringRoomFor(s, 1152)){
 		Mp3Header h;
 		if(!syncFrame(s, &h)){
 			if(rewindForLoop(s))
@@ -817,17 +1019,26 @@ decoderMain(SceSize, void*)
 		sceIoChdir(root);
 	}
 	while(audioRunning){
+		uint32 c0 = threadCpuUs(0);
 		serviceIoQueue();
+		uint32 c1 = threadCpuUs(0);
 		for(int i = 0; i < MAX_STREAMS; i++){
 			lockStreams();
 			serviceStreamRequest(&streams[i]);
 			decodeStream(&streams[i]);
 			unlockStreams();
 		}
+		profLoadCpuUs += c1 - c0;
+		profMusicCpuUs += threadCpuUs(0) - c1;
 		backgroundLengths();
 		if(ioTail != ioHead)
 			sceKernelDelayThread(500);	// more to load: just let the others run a moment
-		else
+		else if(ioWake >= 0){
+			// sleep until the game asks for something, 10 ms at most (the
+			// streams are decoded in between)
+			SceUInt timeout = 10000;
+			sceKernelWaitSema(ioWake, 1, &timeout);
+		}else
 			sceKernelDelayThread(10000);
 	}
 	return 0;
@@ -899,39 +1110,72 @@ mixChannel(MixChannel *c)
 	c->frac = frac;
 }
 
+// mixChannel for sfx_adpcm: the same, reading the samples from the
+// decoded block (decoding the next one when the position gets there)
+static void
+mixChannelAdpcm(MixChannel *c)
+{
+	const uint8 *data = (const uint8*)c->data;
+	uint32 pos = c->pos, frac = c->frac, step = c->step;
+	int32 vl = c->volL, vr = c->volR;
+	uint32 end = c->loopEnd >= 0 && (uint32)c->loopEnd <= c->length ? c->loopEnd : c->length;
+	bool looping = c->loopCount != 1;
+	uint32 loopTo = c->loopStart < (int32)end ? c->loopStart : 0;
+	bool interp = step < 0x10000;	// (see mixChannel)
+	for(int i = 0; i < MIX_SAMPLES; i++){
+		if(pos >= end){
+			if(looping){
+				pos = loopTo;
+			}else{
+				c->playing = false;
+				break;
+			}
+		}
+		uint32 b = pos / SFXA_BLOCK;
+		if((int32)b != c->blkNo)
+			sfxaLoadBlock(c, b);
+		uint32 k = pos % SFXA_BLOCK;
+		int32 s = c->dec[k];
+		if(interp){
+			int32 nx;
+			if(pos + 1 < end)
+				nx = c->dec[k + 1];	// (k + 1 == 128: the next block's first sample)
+			else
+				nx = looping ? sfxaPeek(data, loopTo) : s;
+			s += ((nx - s) * (int32)(frac >> 1)) >> 15;
+		}
+		mixBuf[i*2] += s * vl;
+		mixBuf[i*2+1] += s * vr;
+		frac += step;
+		pos += frac >> 16;
+		frac &= 0xFFFF;
+	}
+	c->pos = pos;
+	c->frac = frac;
+}
+
 static void
 mixStream(MixStream *s)
 {
-	uint32 step = (s->sampleRate << 16) / OUT_RATE;
-	uint32 frac = s->frac;
+	// (the ring is at OUT_RATE already: one frame per output sample; an
+	// underrun just leaves the rest of the block silent)
 	uint32 r = s->ringRead;
-	uint32 avail = ringFill(s);
+	uint32 n = Min(ringFill(s), (uint32)MIX_SAMPLES);
 	int32 vl = s->volL, vr = s->volR;
-	uint32 used = 0;
-	for(int i = 0; i < MIX_SAMPLES; i++){
-		if(used >= avail)
-			break;	// underrun: decoder will catch up
+	for(uint32 i = 0; i < n; i++){
 		mixBuf[i*2] += s->ring[r*2] * vl;
 		mixBuf[i*2+1] += s->ring[r*2+1] * vr;
-		frac += step;
-		uint32 adv = frac >> 16;
-		frac &= 0xFFFF;
-		// Never step past what's decoded: a 44.1 kHz stream advances 2-3
-		// frames per output sample, and overshooting the write position by
-		// even one frame made the ring look full: the mixer then played the
-		// whole ring again, the last 0.7 s once more (a line said twice in a
-		// cutscene, whenever the decoder fell behind for a moment).
-		if(used + adv > avail)
-			adv = avail - used;
-		r = (r + adv) & (STREAM_RING - 1);
-		used += adv;
+		r = (r + 1) & (STREAM_RING - 1);
 	}
 	s->ringRead = r;
-	s->frac = frac;
-	s->framesPlayed += used;
+	s->framesPlayed += n;
 }
 
 static int statInit, statInitOk, statStart;
+// (an array: the small-data area is full) [0] sounds played late, waiting
+// for their sample; [1] given up on (not loaded in time); [2] mixer blocks a
+// sound may wait, about 300 ms
+static int lateSfx[4];
 static SceUID dumpFd = -1;
 static int dumpBlocks;
 
@@ -944,8 +1188,36 @@ mixerMain(SceSize, void*)
 		sceKernelWaitSema(mixLock, 1, NULL);
 		for(int i = 0; i < NUM_CHANNELS; i++){
 			MixChannel *c = &channels[i];
-			if(c->playing && c->data && (c->volL || c->volR))
-				mixChannel(c);
+			if(c->playing && c->data == nil && c->waitSfx >= 0){
+				// waiting for its sample: start it once it's in the cache
+				// (eviction clears channels' data under this lock too)
+				CachedSample *cs = &sampleCache[c->waitSfx];
+				const int16 *d = cs->data;
+				if(d == nil && !cs->loading)
+					d = cs->data;	// (loaded between the two reads)
+				if(d){
+					c->data = d;
+					c->pos = 0;
+					c->frac = 0;
+					c->blkNo = -1;
+					c->waitSfx = -1;
+					lateSfx[0]++;
+				}else if(!cs->loading || --c->waitBlocks <= 0){
+					// not coming (no room, read failed) or too late now
+					c->playing = false;
+					c->waitSfx = -1;
+					lateSfx[1]++;
+					continue;
+				}else
+					continue;
+			}
+			if(c->playing && c->data && (c->volL || c->volR)){
+				profMixChannels++;
+				if(sfxAdpcm)
+					mixChannelAdpcm(c);
+				else
+					mixChannel(c);
+			}
 			else if(c->playing && c->data){
 				// silent: just advance
 				uint64 p = ((uint64)c->pos << 16 | c->frac) + (uint64)c->step * MIX_SAMPLES;
@@ -967,6 +1239,7 @@ mixerMain(SceSize, void*)
 			if(s->opened && s->playing && !s->paused)
 				mixStream(s);
 		}
+		profMixBlocks++;
 		sceKernelSignalSema(mixLock, 1);
 		int16 *out = outBuf[cur];
 		for(int i = 0; i < MIX_SAMPLES*2; i++){
@@ -997,6 +1270,37 @@ mixerMain(SceSize, void*)
 
 cSampleManager::cSampleManager(void) { }
 cSampleManager::~cSampleManager(void) { }
+
+// "PROF audio": where sound's CPU time goes, per frame over the last 60
+// frames (gameUs: the game thread's cAudioManager work, DMAudio.Service).
+// The mixer and loader are threads of their own that run before the game
+// whenever they have work, so their time comes off the game's frames too.
+void
+pspAudioProfLine(uint32 gameUs, int frames)
+{
+	static uint32 lastWall, lastMix, lastDec;
+	uint32 wall = sceKernelGetSystemTimeLow(), mix = threadCpuUs(mixThread), dec = threadCpuUs(decodeThread);
+	if(lastWall != 0 && frames > 0){
+		uint32 w = wall - lastWall, m = mix - lastMix, d = dec - lastDec;
+		if(w == 0) w = 1;
+		uint32 f = frames;
+		char b[400];
+		snprintf(b, sizeof(b), "PROF audio ms/frame: game thread %u.%u | mixer thread %u.%u (%u%% of the time, %u.%u sounds mixed) | "
+			"loader thread %u.%u (loading %u.%u, music %u.%u) | sounds loaded %u (%u KB, %u ms waiting on the stick), dropped from cache %u | lighter chase sounds %u, sound limit %u of %u frames\n",
+			gameUs/f/1000, gameUs/f/100%10,
+			m/f/1000, m/f/100%10, (uint32)((uint64)m*100/w),
+			profMixBlocks ? profMixChannels/profMixBlocks : 0, profMixBlocks ? profMixChannels*10/profMixBlocks%10 : 0,
+			d/f/1000, d/f/100%10, profLoadCpuUs/f/1000, profLoadCpuUs/f/100%10, profMusicCpuUs/f/1000, profMusicCpuUs/f/100%10,
+			profLoaded, profLoadedBytes/1024, profStickUs/1000, profEvicted, pspChaseQuietFrames, pspSoundLimitFrames, f);
+		pspLog(b);
+	}
+	lastWall = wall; lastMix = mix; lastDec = dec;
+	profLoaded = profLoadedBytes = profStickUs = profEvicted = 0;
+	profLoadCpuUs = profMusicCpuUs = 0;
+	profMixBlocks = profMixChannels = 0;
+	pspChaseQuietFrames = 0;
+	pspSoundLimitFrames = 0;
+}
 
 bool8 cSampleManager::IsMP3RadioChannelAvailable(void) { return FALSE; }
 void cSampleManager::ReleaseDigitalHandle(void) { }
@@ -1038,14 +1342,49 @@ cSampleManager::Initialise(void)
 
 	gSamples = m_aSamples;
 	sampleCache = (CachedSample*)calloc(TOTAL_AUDIO_SAMPLES, sizeof(CachedSample));
-	cacheBudget = pspTune.sfxCacheKB * 1024;
+	sfxAdpcm = pspTune.sfxAdpcm != 0;
+	cacheBudget = pspSfxCacheMemKB() * 1024;
 	cacheUsed = 0;
-	pedSlotData = (uint8*)memalign(64, PED_BLOCKSIZE * MAX_PEDSFX);
+	pedSlotBytes = (storedSize(PED_BLOCKSIZE) + 63) & ~63;
+	pedSlotData = (uint8*)memalign(64, pedSlotBytes * MAX_PEDSFX);
 	if(sampleCache == nil || pedSlotData == nil){
 		pspLog("audio: out of memory\n");
 		return FALSE;
 	}
 
+	if(pspTune.audioRate != 44100){
+		// lower output rates (LCS/VCS-like sound) mix fewer samples:
+		// blocks of about 23 ms, a multiple of 64 samples
+		OUT_RATE = pspTune.audioRate;
+		MIX_SAMPLES = OUT_RATE == 22050 ? 512 : OUT_RATE == 16000 ? 384 : 256;
+		int r = sceAudioSRCChReserve(MIX_SAMPLES, OUT_RATE, 2);
+		if(r >= 0){
+			useSRC = true;
+			hwChannel = 0;
+		}else{
+			logf("audio: no low rate channel (%08x), using 44100 Hz\n", r);
+			OUT_RATE = 44100;
+			MIX_SAMPLES = 1024;
+		}
+	}
+	if(!useSRC)
+		hwChannel = sceAudioChReserve(PSP_AUDIO_NEXT_CHANNEL, MIX_SAMPLES, PSP_AUDIO_FORMAT_STEREO);
+	if(hwChannel < 0){
+		logf("audio: no hardware channel (%08x)\n", hwChannel);
+		return FALSE;
+	}
+	// a sound whose sample isn't loaded yet waits for it up to about 300 ms
+	lateSfx[2] = 300 * OUT_RATE / (1000 * MIX_SAMPLES) + 1;
+	for(int i = 0; i < NUM_CHANNELS; i++)
+		channels[i].waitSfx = -1;
+	// the stream rings: music_buffer_ms at the output rate (see ringFrames)
+	{
+		uint32 want = (uint32)((uint64)OUT_RATE * pspTune.musicBufferMs / 1000);
+		if(want < 8192) want = 8192;
+		ringFrames = 1;
+		while(ringFrames < want)
+			ringFrames <<= 1;
+	}
 	// MP3 decoding on the Media Engine
 	if(pspTune.music){
 		int r = sceUtilityLoadModule(PSP_MODULE_AV_AVCODEC);
@@ -1086,39 +1425,20 @@ cSampleManager::Initialise(void)
 		nStreamLength[i] = 0;
 
 	{
-		FILE *f = fopen("autostart.txt", "r");
+		FILE *f = fopen(pspUserPath("autostart.txt"), "r");
 		if(f){
 			char b[96] = { 0 };
 			fread(b, 1, 95, f);
 			fclose(f);
 			if(strstr(b, "audiodump"))
-				dumpFd = sceIoOpen("audio_dump.raw", PSP_O_WRONLY|PSP_O_CREAT|PSP_O_TRUNC, 0777);
+				dumpFd = sceIoOpen(pspUserPath("audio_dump.raw"), PSP_O_WRONLY|PSP_O_CREAT|PSP_O_TRUNC, 0777);
 		}
-	}
-	if(pspTune.audioRate != 44100){
-		// lower output rates (LCS/VCS-like sound) mix fewer samples:
-		// blocks of about 23 ms, a multiple of 64 samples
-		OUT_RATE = pspTune.audioRate;
-		MIX_SAMPLES = OUT_RATE == 22050 ? 512 : OUT_RATE == 16000 ? 384 : 256;
-		int r = sceAudioSRCChReserve(MIX_SAMPLES, OUT_RATE, 2);
-		if(r >= 0){
-			useSRC = true;
-			hwChannel = 0;
-		}else{
-			logf("audio: no low rate channel (%08x), using 44100 Hz\n", r);
-			OUT_RATE = 44100;
-			MIX_SAMPLES = 1024;
-		}
-	}
-	if(!useSRC)
-		hwChannel = sceAudioChReserve(PSP_AUDIO_NEXT_CHANNEL, MIX_SAMPLES, PSP_AUDIO_FORMAT_STEREO);
-	if(hwChannel < 0){
-		logf("audio: no hardware channel (%08x)\n", hwChannel);
-		return FALSE;
 	}
 	mixLock = sceKernelCreateSema("mixlock", 0, 1, 1, NULL);
+	cacheLock[0] = sceKernelCreateSema("sfxcache", 0, 1, 1, NULL);
 	streamLock = sceKernelCreateSema("streamlock", 0, 1, 1, NULL);
 	reqLock = sceKernelCreateSema("streamreq", 0, 1, 1, NULL);
+	ioWake = sceKernelCreateSema("sfxwake", 0, 0, 1, NULL);
 	audioRunning = true;
 	mixThread = sceKernelCreateThread("audio_mix", mixerMain, 0x12, 0x4000, PSP_THREAD_ATTR_USER, NULL);
 	decodeThread = sceKernelCreateThread("audio_decode", decoderMain, 0x16, 0x4000, PSP_THREAD_ATTR_USER, NULL);
@@ -1127,7 +1447,14 @@ cSampleManager::Initialise(void)
 
 	LoadSampleBank(SFX_BANK_0);
 	_bSampmanInitialised = TRUE;
-	logf("audio: ready, %d Hz, sfx cache %d KB, music %d\n", OUT_RATE, cacheBudget/1024, codecModuleLoaded);
+	{
+		char b[200];
+		snprintf(b, sizeof(b), "audio: ready, %d Hz, sfx cache %d KB, speech slots %d KB, %s samples from %s, music %d (buffers %d ms, %d KB each)\n",
+			OUT_RATE, (int)(cacheBudget/1024), (int)((pedSlotBytes*MAX_PEDSFX)/1024),
+			sfxAdpcm ? "4-bit ADPCM" : "16-bit", sfxPath + 6, (int)codecModuleLoaded,
+			(int)((uint64)ringFrames * 1000 / OUT_RATE), (int)((ringFrames*4 + STREAM_READBUF + MP3_MAX_FRAME + 1152*4)/1024));
+		pspLog(b);
+	}
 	return TRUE;
 }
 
@@ -1232,13 +1559,13 @@ serviceIoQueue(void)
 			loadSampleIo(samples, r.sfx);
 			break;
 		case IOQ_PEDCOMMENT:{
-			uint8 *dst = pedSlotData + PED_BLOCKSIZE*r.slot;
+			uint8 *dst = pedSlotData + pedSlotBytes*r.slot;
 			lockMix();
 			for(int i = 0; i < NUM_CHANNELS; i++)
 				if(channels[i].data == (int16*)dst)
 					channels[i].playing = false;
 			unlockMix();
-			if(readSfx(samples[r.sfx].nOffset, dst, samples[r.sfx].nSize)){
+			if(loadSfxData(samples, r.sfx, dst)){
 				__sync_synchronize();
 				nPedSlotSfx[r.slot] = r.sfx;
 			}
@@ -1274,6 +1601,18 @@ sampleInUse(const int16 *data)
 	return false;
 }
 
+// cache entry i is playing, or a started channel waits for it
+static bool
+cachedSampleInUse(int32 i)
+{
+	if(sampleInUse(sampleCache[i].data))
+		return true;
+	for(int c = 0; c < NUM_CHANNELS; c++)
+		if(channels[c].playing && channels[c].waitSfx == i)
+			return true;
+	return false;
+}
+
 // get an effects sample (game thread): from the cache, or queue it for
 // the decoder thread and play nothing this time (it's there a few frames later)
 static const int16*
@@ -1284,7 +1623,7 @@ getSample(cSampleManager *sm, tSample *samples, uint32 nSfx)
 	cs->lastUseMs = CTimer::GetTimeInMillisecondsPauseMode();
 	if(cs->data)
 		return cs->data;
-	uint32 size = samples[nSfx].nSize;
+	uint32 size = storedSize(samples[nSfx].nSize);
 	if(size == 0 || size > cacheBudget)
 		return nil;
 	if(!cs->loading){
@@ -1296,11 +1635,20 @@ getSample(cSampleManager *sm, tSample *samples, uint32 nSfx)
 }
 
 // decoder thread: load one effects sample into the cache
+static void loadSampleIoLocked(tSample *samples, uint32 nSfx);
 static void
 loadSampleIo(tSample *samples, uint32 nSfx)
 {
+	lockCache();
+	loadSampleIoLocked(samples, nSfx);
+	unlockCache();
+}
+
+static void
+loadSampleIoLocked(tSample *samples, uint32 nSfx)
+{
 	CachedSample *cs = &sampleCache[nSfx];
-	uint32 size = samples[nSfx].nSize;
+	uint32 size = storedSize(samples[nSfx].nSize);
 	uint32 now = CTimer::GetTimeInMillisecondsPauseMode();
 	// make room: drop the least recently used samples nothing plays and
 	// the game hasn't asked for in the last 2 seconds
@@ -1309,7 +1657,7 @@ loadSampleIo(tSample *samples, uint32 nSfx)
 		uint32 oldestUse = 0xFFFFFFFF;
 		for(int32 i = 0; i < SAMPLEBANK_MAX; i++)
 			if(sampleCache[i].data && sampleCache[i].lastUse < oldestUse && now - sampleCache[i].lastUseMs > 2000 &&
-			   !sampleInUse(sampleCache[i].data)){
+			   !cachedSampleInUse(i)){
 				oldest = i;
 				oldestUse = sampleCache[i].lastUse;
 			}
@@ -1321,7 +1669,7 @@ loadSampleIo(tSample *samples, uint32 nSfx)
 			// the throttle was let go (another sample).
 			for(int32 i = 0; i < SAMPLEBANK_MAX; i++)
 				if(sampleCache[i].data && sampleCache[i].lastUse < oldestUse && now - sampleCache[i].lastUseMs > 200 &&
-				   !sampleInUse(sampleCache[i].data)){
+				   !cachedSampleInUse(i)){
 					oldest = i;
 					oldestUse = sampleCache[i].lastUse;
 				}
@@ -1345,15 +1693,22 @@ loadSampleIo(tSample *samples, uint32 nSfx)
 		int16 *old = sampleCache[oldest].data;
 		sampleCache[oldest].data = nil;
 		unlockMix();
+		profEvicted++;
 		free(old);
-		cacheUsed -= samples[oldest].nSize;
+		cacheUsed -= storedSize(samples[oldest].nSize);
 	}
-	int16 *data = (int16*)malloc(size);
+	// (no room: skip it, see pspTryMalloc; it's asked for again next time)
+	int16 *data = (int16*)pspTryMalloc(size);
 	if(data == nil){
+		static uint32 lastNoMem;
+		if(now - lastNoMem > 5000){
+			lastNoMem = now;
+			logf("audio: no memory for sample %d (%d KB), skipped\n", nSfx, size/1024);
+		}
 		cs->loading = 0;
 		return;
 	}
-	if(!readSfx(samples[nSfx].nOffset, data, size)){
+	if(!loadSfxData(samples, nSfx, data)){
 		free(data);
 		cs->loading = 0;
 		return;
@@ -1364,6 +1719,44 @@ loadSampleIo(tSample *samples, uint32 nSfx)
 	cs->loading = 0;
 }
 
+// Game thread, before a cutscene: drop every cached effect that isn't playing
+// (they're read again when next asked for). The samples are small pieces all
+// over the heap, between the models; gone, the gaps around them join up.
+// Returns the KB freed.
+int
+pspSfxCacheFlush(void)
+{
+	if(sampleCache == nil || gSamples == nil)
+		return 0;
+	uint32 freed = 0;
+	lockCache();
+	for(int32 i = 0; i < SAMPLEBANK_MAX; i++){
+		CachedSample *cs = &sampleCache[i];
+		if(cs->data == nil || cs->loading)
+			continue;
+		lockMix();
+		int16 *old = nil;
+		if(!cachedSampleInUse(i)){
+			for(int c = 0; c < NUM_CHANNELS; c++)
+				if(channels[c].data == cs->data){
+					channels[c].playing = false;
+					channels[c].data = nil;
+				}
+			old = cs->data;
+			cs->data = nil;
+		}
+		unlockMix();
+		if(old){
+			free(old);
+			uint32 size = storedSize(gSamples[i].nSize);
+			cacheUsed -= size;
+			freed += size;
+		}
+	}
+	unlockCache();
+	return (int)(freed/1024);
+}
+
 bool8
 cSampleManager::InitialiseChannel(uint32 nChannel, uint32 nSfx, uint8 nBank)
 {
@@ -1371,20 +1764,26 @@ cSampleManager::InitialiseChannel(uint32 nChannel, uint32 nSfx, uint8 nBank)
 	if(!_bSampmanInitialised || nChannel >= NUM_CHANNELS || nSfx >= TOTAL_AUDIO_SAMPLES)
 		return FALSE;
 	const int16 *data;
-	if(nSfx < SAMPLEBANK_MAX)
+	int32 waitSfx = -1;
+	if(nSfx < SAMPLEBANK_MAX){
 		data = getSample(this, m_aSamples, nSfx);
-	else{
+		// not in the cache but on its way: the channel waits for it
+		if(data == nil && sampleCache[nSfx].loading)
+			waitSfx = nSfx;
+	}else{
 		int32 slot = _GetPedCommentSlot(nSfx);
 		if(slot < 0)
 			return FALSE;
-		data = (int16*)(pedSlotData + PED_BLOCKSIZE*slot);
+		data = (int16*)(pedSlotData + pedSlotBytes*slot);
 	}
-	if(data == nil)
+	if(data == nil && waitSfx < 0)
 		return FALSE;
 	MixChannel *c = &channels[nChannel];
 	lockMix();
 	c->playing = false;
 	c->data = data;
+	c->waitSfx = waitSfx;
+	c->waitBlocks = lateSfx[2];
 	c->length = m_aSamples[nSfx].nSize / 2;
 	c->pos = 0;
 	c->frac = 0;
@@ -1394,6 +1793,7 @@ cSampleManager::InitialiseChannel(uint32 nChannel, uint32 nSfx, uint8 nBank)
 	c->loopEnd = -1;
 	c->loopCount = 1;
 	c->sfx = nSfx;
+	c->blkNo = -1;
 	unlockMix();
 	statInitOk++;
 	return TRUE;
@@ -1453,7 +1853,7 @@ cSampleManager::GetChannelUsedFlag(uint32 nChannel)
 void
 cSampleManager::StartChannel(uint32 nChannel)
 {
-	if(nChannel >= NUM_CHANNELS || channels[nChannel].data == nil) return;
+	if(nChannel >= NUM_CHANNELS || (channels[nChannel].data == nil && channels[nChannel].waitSfx < 0)) return;
 	statStart++;
 	channels[nChannel].pos = 0;
 	channels[nChannel].frac = 0;
@@ -1545,7 +1945,7 @@ cSampleManager::GetStreamedFilePosition(uint8 nStream)
 		return s->reqOp == REQ_OPEN ? s->reqPos : 0;
 	if(!s->opened || s->sampleRate == 0)
 		return 0;
-	uint32 ms = s->startMS + (uint32)(s->framesPlayed * 1000 / s->sampleRate);
+	uint32 ms = s->startMS + (uint32)(s->framesPlayed * 1000 / OUT_RATE);
 	if(s->loop && s->lengthMS)
 		ms %= s->lengthMS;
 	return ms;
@@ -1573,12 +1973,17 @@ cSampleManager::SetStreamedVolumeAndPan(uint8 nVolume, uint8 nPan, bool8 nEffect
 static void computeStreamLength(uint32 track);
 
 // decoder thread: work out every track's length in the background, one file
-// every 150 ms, so the game rarely has to (radio stations first)
+// every 150 ms, so the game rarely has to (radio stations first).
+// Only the first 256: GetStreamedFileLength takes an 8-bit track number, so
+// nothing ever asks for the others' lengths (and those up to 255 are worked
+// out when the music manager starts anyway). Going through all 1229 took
+// about 3.5 minutes after starting, 4-5 ms of the loader's CPU a frame (each
+// file looked up in a folder of over a thousand).
 static void
 backgroundLengths(void)
 {
 	static uint32 next, lastMs;
-	if(next >= TOTAL_STREAMED_SOUNDS || !_bSampmanInitialised)
+	if(next >= TOTAL_STREAMED_SOUNDS || next > 255 || !_bSampmanInitialised)
 		return;
 	uint32 now = CTimer::GetTimeInMillisecondsPauseMode();
 	if(now - lastMs < 150)
@@ -1679,30 +2084,82 @@ cSampleManager::Service(void)
 		int playing = 0;
 		for(int i = 0; i < NUM_CHANNELS; i++)
 			if(channels[i].playing) playing++;
-		char b[160];
-		snprintf(b, sizeof(b), "audio: channels playing %d, inits %d ok %d starts %d, cache %d KB, streams %d%d%d\n",
-			playing, statInit, statInitOk, statStart, (int)(cacheUsed/1024),
+		char b[224];
+		snprintf(b, sizeof(b), "audio: channels playing %d, inits %d ok %d starts %d (waited for the sample: %d played late, %d given up), cache %d KB, streams %d%d%d\n",
+			playing, statInit, statInitOk, statStart, lateSfx[0], lateSfx[1], (int)(cacheUsed/1024),
 			streams[0].playing, streams[1].playing, streams[2].playing);
 		pspLog(b);
 		statInit = statInitOk = statStart = 0;
+		lateSfx[0] = lateSfx[1] = 0;
 	}
 }
 
 bool8
 cSampleManager::InitialiseSampleBanks(void)
 {
+	BankStartOffset[SFX_BANK_0] = SAMPLEBANK_START;
+	BankStartOffset[SFX_BANK_PED_COMMENTS] = SAMPLEBANK_PED_START;
 	SceUID fd = sceIoOpen("AUDIO/SFX.SDT", PSP_O_RDONLY, 0);
 	if(fd < 0)
 		return FALSE;
+	uint32 sdtSize = sceIoLseek32(fd, 0, PSP_SEEK_END);
+	sceIoLseek32(fd, 0, PSP_SEEK_SET);
 	sceIoRead(fd, m_aSamples, sizeof(tSample) * TOTAL_AUDIO_SAMPLES);
 	sceIoClose(fd);
-	sfxFile = sceIoOpen("AUDIO/SFX.RAW", PSP_O_RDONLY, 0);
+
+	// SFX.ADP: with sfx_adpcm, or when there's no SFX.RAW (16-bit then
+	// decoded from it while loading)
+	SceUID raw = sceIoOpen("AUDIO/SFX.RAW", PSP_O_RDONLY, 0);
+	sfxFromAdp = false;
+	if(pspTune.sfxAdpcm || raw < 0){
+		SceUID adp = sceIoOpen("AUDIO/SFX.ADP", PSP_O_RDONLY, 0);
+		if(adp >= 0){
+			SfxaFileHeader h;
+			uint32 size = sceIoLseek32(adp, 0, PSP_SEEK_END);
+			sceIoLseek32(adp, 0, PSP_SEEK_SET);
+			uint32 entries = sdtSize / sizeof(tSample);
+			const char *bad = nil;
+			if(sceIoRead(adp, &h, sizeof(h)) != sizeof(h) || h.magic != SFXA_FILE_MAGIC || h.version != SFXA_FILE_VERSION ||
+			   h.blockSamples != SFXA_BLOCK || h.blockBytes != SFXA_BYTES)
+				bad = "not one this game reads";
+			else if(h.sdtSize != sdtSize || h.numSamples != entries || h.dataSize != size - sizeof(h))
+				bad = "made from another SFX.SDT";
+			else{
+				uint32 n = Min(entries, (uint32)TOTAL_AUDIO_SAMPLES);
+				sfxAdpOffset = (uint32*)malloc(n * sizeof(uint32));
+				uint32 at = sizeof(h);
+				for(uint32 i = 0; sfxAdpOffset && i < n; i++){
+					sfxAdpOffset[i] = at;
+					at += sfxaBytes(m_aSamples[i].nSize / 2);
+				}
+				if(sfxAdpOffset == nil || at > size){
+					bad = "doesn't match SFX.SDT";
+					free(sfxAdpOffset);
+					sfxAdpOffset = nil;
+				}
+			}
+			if(bad){
+				char m[120];
+				snprintf(m, sizeof(m), "audio: AUDIO/SFX.ADP %s, not used (convert the game again)\n", bad);
+				pspLog(m);
+				sceIoClose(adp);
+			}else{
+				sfxFromAdp = true;
+				sfxFile = adp;
+				sfxFileSize = size;
+				sfxPath = "AUDIO/SFX.ADP";
+				if(raw >= 0)
+					sceIoClose(raw);
+				return TRUE;
+			}
+		}
+	}
+	sfxFile = raw;
 	if(sfxFile < 0)
 		return FALSE;
 	sfxFileSize = sceIoLseek32(sfxFile, 0, PSP_SEEK_END);
-	BankStartOffset[SFX_BANK_0] = SAMPLEBANK_START;
-	BankStartOffset[SFX_BANK_PED_COMMENTS] = SAMPLEBANK_PED_START;
 	return TRUE;
 }
+
 
 #endif

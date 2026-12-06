@@ -142,6 +142,13 @@ public:
 	static void RemoveBigBuildings(eLevelName level);
 	static bool RemoveLoadedVehicle(void);
 	static bool RemoveLeastUsedModel(void);
+#ifdef PSP
+	static int32 ms_numLodsRemovedForMemory;
+	static bool RemoveLeastUsedLodModel(void);
+	static bool RemoveModelForMemory(void);	// an unused LOD first, then the least used model
+	static int PspZonePedsInMemory(void);
+	static int32 GetBiggestReadyFile(bool priority);
+#endif
 	static void RemoveAllUnusedModels(void);
 	static void RemoveUnusedModelsInLoadedList(void);
 	static bool RemoveReferencedTxds(size_t mem); // originally signed

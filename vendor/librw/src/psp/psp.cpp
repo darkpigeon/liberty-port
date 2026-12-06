@@ -58,6 +58,233 @@ writebackRange(void *p, uint32 size)
 #endif
 }
 
+uint32 sharedTexHits, sharedTexBytesSaved, sharedTexLive;	// shared texture statistics (log)
+
+#if defined(RW_PSP)
+//
+// Shared textures, from the Dreamcast port (dca3 keeps one copy of every
+// identical texture in video memory). Many TXDs carry the same texture
+// (the same wall, road or sign in the TXDs of neighbouring map pieces):
+// when a texture that is read in has the same pixels, palette and layout
+// as one already loaded, the raster points to the loaded copy and the new
+// one is freed straight away. The copies are counted, the last raster
+// that lets go frees the data (after the GE is done with it).
+//
+// Only rasters read from TXDs are shared. Anything that writes into a
+// shared raster (lock for writing, palette lock, set from image, true
+// colour conversion) gets its own copy first (unshareRaster).
+//
+struct SharedTexture
+{
+	SharedTexture *next;
+	uint32 hash;
+	uint32 refs;
+	uint8 *data;
+	uint32 *palette;
+	uint32 dataSize;
+	uint32 paletteSize;
+	uint32 layout;	// psm, numLevels, swizzled, hasAlpha
+	uint16 width, height;
+};
+
+enum { SHARED_BUCKETS = 512 };
+static SharedTexture *sharedBuckets[SHARED_BUCKETS];
+
+static uint32
+hashWords(uint32 h, const void *p, uint32 size)
+{
+	// FNV-1a over words: the data is 16 byte aligned and padded to 16
+	const uint32 *w = (const uint32*)p;
+	for(uint32 i = 0; i < size/4; i++)
+		h = (h ^ w[i]) * 16777619u;
+	const uint8 *b = (const uint8*)p;
+	for(uint32 i = size & ~3u; i < size; i++)
+		h = (h ^ b[i]) * 16777619u;
+	return h;
+}
+
+static uint32
+rasterLayout(PspRaster *natras)
+{
+	return natras->psm | natras->numLevels<<8 | natras->swizzled<<16 | natras->hasAlpha<<24;
+}
+
+static uint32
+paletteBytes(PspRaster *natras)
+{
+	if(natras->palette == nil)
+		return 0;
+	return natras->psm == PSM_T4 ? 16*4 : 256*4;
+}
+
+// Called for a raster that has just been read and owns its data: use an
+// identical loaded copy instead, or offer this one for sharing.
+static void
+shareRaster(PspRaster *natras)
+{
+	if(!natras->ownsData || natras->shared || natras->data == nil || natras->vram)
+		return;
+	uint32 palSize = paletteBytes(natras);
+	uint32 layout = rasterLayout(natras);
+	uint32 h = 2166136261u;
+	h = hashWords(h, &layout, 4);
+	h = hashWords(h, natras->levelWidth, sizeof(natras->levelWidth));
+	h = hashWords(h, natras->levelHeight, sizeof(natras->levelHeight));
+	h = hashWords(h, natras->data, natras->dataSize);
+	if(palSize)
+		h = hashWords(h, natras->palette, palSize);
+
+	SharedTexture **bucket = &sharedBuckets[h % SHARED_BUCKETS];
+	for(SharedTexture *st = *bucket; st; st = st->next){
+		if(st->hash != h || st->layout != layout || st->dataSize != natras->dataSize ||
+		   st->paletteSize != palSize || st->width != natras->levelWidth[0] || st->height != natras->levelHeight[0])
+			continue;
+		if(memcmp(st->data, natras->data, natras->dataSize) != 0)
+			continue;
+		if(palSize && memcmp(st->palette, natras->palette, palSize) != 0)
+			continue;
+		// same texture: drop the new copy (the GE has never seen it)
+		alignedFree(natras->data);
+		alignedFree(natras->palette);
+		natras->data = st->data;
+		natras->palette = st->palette;
+		natras->ownsData = 0;
+		natras->shared = st;
+		st->refs++;
+		sharedTexHits++;
+		sharedTexBytesSaved += natras->dataSize + palSize;
+		return;
+	}
+
+	SharedTexture *st = (SharedTexture*)rwMalloc(sizeof(SharedTexture), MEMDUR_EVENT | ID_DRIVER);
+	if(st == nil)
+		return;	// stays a private copy
+	st->hash = h;
+	st->refs = 1;
+	st->data = natras->data;
+	st->palette = natras->palette;
+	st->dataSize = natras->dataSize;
+	st->paletteSize = palSize;
+	st->layout = layout;
+	st->width = natras->levelWidth[0];
+	st->height = natras->levelHeight[0];
+	st->next = *bucket;
+	*bucket = st;
+	natras->ownsData = 0;
+	natras->shared = st;
+	sharedTexLive++;
+}
+
+// The raster lets go of its shared copy. The data is freed when it was the
+// last one (once the GE is done with the frames in flight).
+static void
+releaseShared(PspRaster *natras)
+{
+	SharedTexture *st = (SharedTexture*)natras->shared;
+	if(st == nil)
+		return;
+	natras->shared = nil;
+	if(--st->refs == 0){
+		SharedTexture **pp = &sharedBuckets[st->hash % SHARED_BUCKETS];
+		while(*pp && *pp != st)
+			pp = &(*pp)->next;
+		if(*pp)
+			*pp = st->next;
+		if(st->data) geDeferFree(((void**)st->data)[-1]);
+		if(st->palette) geDeferFree(((void**)st->palette)[-1]);
+		rwFree(st);
+		sharedTexLive--;
+	}
+}
+
+// Before anything writes into the raster: give it its own copy.
+// Returns false when there's no memory for the copy (nothing changes then).
+static bool32
+unshareRaster(PspRaster *natras)
+{
+	SharedTexture *st = (SharedTexture*)natras->shared;
+	if(st == nil)
+		return 1;
+	if(st->refs == 1){
+		// nobody else uses it: take it over
+		SharedTexture **pp = &sharedBuckets[st->hash % SHARED_BUCKETS];
+		while(*pp && *pp != st)
+			pp = &(*pp)->next;
+		if(*pp)
+			*pp = st->next;
+		rwFree(st);
+		sharedTexLive--;
+		natras->shared = nil;
+		natras->ownsData = 1;
+		return 1;
+	}
+	uint8 *data = (uint8*)alignedAlloc(st->dataSize);
+	uint32 *pal = st->paletteSize ? (uint32*)alignedAlloc(st->paletteSize) : nil;
+	if(data == nil || (st->paletteSize && pal == nil)){
+		alignedFree(data);
+		alignedFree(pal);
+		return 0;
+	}
+	memcpy(data, st->data, st->dataSize);
+	if(pal)
+		memcpy(pal, st->palette, st->paletteSize);
+	writebackRange(data, st->dataSize);
+	writebackRange(pal, st->paletteSize);
+	releaseShared(natras);
+	natras->data = data;
+	natras->palette = pal;
+	natras->ownsData = 1;
+	bakeInvalidate();
+	return 1;
+}
+
+// The raster's pixels go into VRAM (pspdevice.cpp, vramTexAlloc), for the
+// textures the game keeps loaded the whole time: their main memory is
+// freed. A texture shared with other rasters stays (it's only one when
+// nothing else uses the same pixels). Returns the bytes moved.
+uint32 vramTexMoved, vramTexSkipped;
+int32
+rasterToVram(Raster *raster)
+{
+	if(raster == nil || raster->platform != PLATFORM_PSP)
+		return 0;
+	PspRaster *natras = GETPSPRASTEREXT(raster);
+	if(natras->vram || natras->data == nil || natras->dataSize == 0)
+		return 0;
+	if(natras->shared){
+		if(((SharedTexture*)natras->shared)->refs != 1){
+			vramTexSkipped++;
+			return 0;
+		}
+		unshareRaster(natras);	// (the only user: it takes the data over, nothing copied)
+	}
+	if(!natras->ownsData)
+		return 0;
+	uint32 size = natras->dataSize;
+	uint8 *v = vramTexAlloc(size);
+	if(v == nil){
+		vramTexSkipped++;
+		return 0;
+	}
+	// written through the uncached address (no stale cache lines of an
+	// earlier texture at the same place)
+	sceKernelDcacheWritebackInvalidateRange(v, (size + 63) & ~63u);
+	memcpy((void*)((uintptr)v | 0x40000000), natras->data, size);
+	geDeferFree(((void**)natras->data)[-1]);
+	natras->data = v;
+	natras->vram = 1;
+	evictRaster(raster);
+	bakeInvalidate();	// (recorded draws hold the old address)
+	overlayInvalidate();
+	vramTexMoved++;
+	return size;
+}
+#else
+static inline void shareRaster(PspRaster*) {}
+static inline void releaseShared(PspRaster*) {}
+static inline bool32 unshareRaster(PspRaster*) { return 1; }
+#endif
+
 uint32
 psmBitsPerPixel(int32 psm)
 {
@@ -292,6 +519,8 @@ rasterLock(Raster *raster, int32 level, int32 lockMode)
 	PspRaster *natras = GETPSPRASTEREXT(raster);
 	if(natras->data == nil || level >= natras->numLevels)
 		return nil;
+	if((lockMode & Raster::LOCKWRITE) && !unshareRaster(natras))
+		return nil;
 	int32 w = natras->levelWidth[level];
 	int32 h = natras->levelHeight[level];
 	int32 bw = natras->levelBufWidth[level];
@@ -382,6 +611,8 @@ rasterLockPalette(Raster *raster, int32 lockMode)
 {
 	PspRaster *natras = GETPSPRASTEREXT(raster);
 	if(natras->palette == nil)
+		return nil;
+	if((lockMode & Raster::LOCKWRITE) && !unshareRaster(natras))
 		return nil;
 	raster->privateFlags |= lockMode<<3;	// PRIVATELOCK_*_PALETTE
 	return (uint8*)natras->palette;
@@ -593,6 +824,8 @@ rasterFromImage(Raster *raster, Image *image)
 		return 1;
 	}
 	if((raster->type&0xF) != Raster::TEXTURE && (raster->type&0xF) != Raster::NORMAL)
+		return 0;
+	if(!unshareRaster(natras))
 		return 0;
 	if(natras->data == nil){
 		int32 numLevels = 1;
@@ -978,6 +1211,7 @@ readNativeT4AsT8(Stream *stream, Texture *tex, uint32 format, int32 width, int32
 		memcpy(natras->data, lin8, stride8*hh);
 	writebackRange(natras->data, natras->dataSize);
 	rwFree(src); rwFree(lin); rwFree(lin8);
+	shareRaster(natras);
 	tex->raster = raster;
 	t4Expanded++;
 	return tex;
@@ -1051,6 +1285,7 @@ readNativeTexture(Stream *stream)
 	}
 	stream->read8(natras->data, size);
 	writebackRange(natras->data, size);
+	shareRaster(natras);
 	tex->raster = raster;
 	return tex;
 }
@@ -1127,13 +1362,19 @@ makeRasterTrueColour(Raster *raster)
 	rwFree(lin);
 	writebackRange(out, size);
 	evictRaster(raster);
-	if(natras->ownsData){
-		geDeferFree(((void**)natras->data)[-1]);
+	if(natras->shared)
+		releaseShared(natras);
+	else if(natras->ownsData){
+		if(natras->vram)
+			vramTexDeferFree(natras->data);
+		else
+			geDeferFree(((void**)natras->data)[-1]);
 		geDeferFree(((void**)natras->palette)[-1]);
 	}
 	natras->data = (uint8*)out;
 	natras->palette = nil;
 	natras->ownsData = 1;
+	natras->vram = 0;
 	natras->psm = PSM_8888;
 	natras->swizzled = 0;
 	natras->levelBufWidth[0] = bw;
@@ -1165,10 +1406,13 @@ destroyNativeRaster(void *object, int32 offset, int32)
 #ifdef RW_PSP
 		evictRaster(raster);
 #endif
-		if(natras->ownsData){
+		if(natras->shared)
+			releaseShared(natras);
+		else if(natras->ownsData){
 #if defined(RW_PSP)
 			// the GE may still be drawing with it
-			if(natras->data) geDeferFree(((void**)natras->data)[-1]);
+			if(natras->data && natras->vram) vramTexDeferFree(natras->data);
+			else if(natras->data) geDeferFree(((void**)natras->data)[-1]);
 			if(natras->palette) geDeferFree(((void**)natras->palette)[-1]);
 #else
 			alignedFree(natras->data);

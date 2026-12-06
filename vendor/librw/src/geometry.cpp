@@ -15,6 +15,10 @@
 
 namespace rw {
 
+#if defined(RW_PSP)
+namespace psp { extern bool nativeNoMemory; }	// (psppipe.cpp)
+#endif
+
 int32 Geometry::numAllocated;
 int32 Material::numAllocated;
 
@@ -195,8 +199,15 @@ Geometry::streamRead(Stream *stream)
 		defaultSurfaceProps = reset;
 	if(ret == nil)
 		goto fail;
+#if defined(RW_PSP)
+	psp::nativeNoMemory = false;
+	if(s_plglist.streamRead(stream, geo) && !psp::nativeNoMemory)
+		return geo;
+	psp::nativeNoMemory = false;	// (no memory for a model ready for the GE: it loads later)
+#else
 	if(s_plglist.streamRead(stream, geo))
 		return geo;
+#endif
 
 fail:
 	geo->destroy();

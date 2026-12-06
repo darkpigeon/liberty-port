@@ -36,8 +36,79 @@
 #include "Vehicle.h"
 #include "WaterCannon.h"
 #include "Weather.h"
+#include "Wanted.h"
 #include "ZoneCull.h"
 #include "sampman.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+
+// Lighter sounds in a chase (chase_sounds=1 in psp_settings.txt, from the
+// reVC PSP port): while an emergency vehicle's siren is on within earshot
+// (and 2 s after), only the nearest siren is played and other traffic keeps
+// only its one-off sounds. And at wanted level 2+, at most
+// chase_sound_limit sounds at once (AudioManager.cpp).
+bool pspChaseQuiet;
+uint32 pspChaseQuietFrames;
+static CVehicle *pspSirenVeh;
+static uint32 pspChaseQuietUntil;
+int pspSoundLimitNow;	// chase_sound_limit while wanted 2+, else 0
+uint32 pspSoundLimitFrames;
+
+static bool
+PspEmergencyVehicle(CVehicle *veh)
+{
+	if (veh->bIsLawEnforcer || veh->m_vehType == VEHICLE_TYPE_HELI)
+		return true;
+	switch (veh->GetModelIndex()) {
+	case MI_FIRETRUCK: case MI_AMBULAN: case MI_FBICAR: case MI_POLICE: case MI_ENFORCER:
+	case MI_PREDATOR: case MI_RHINO: case MI_BARRACKS:
+		return true;
+	default:
+		return false;
+	}
+}
+
+// once a frame, before the sounds are worked out (ServiceSoundEffects)
+void
+pspChaseSoundsUpdate(void)
+{
+	pspSirenVeh = nil;
+	pspSoundLimitNow = 0;
+	if (pspChaseSoundLimit > 0) {
+		CPlayerPed *player = FindPlayerPed();
+		if (player && player->m_pWanted && player->m_pWanted->GetWantedLevel() >= 2) {
+			pspSoundLimitNow = pspChaseSoundLimit;
+			pspSoundLimitFrames++;
+		}
+	}
+	if (!pspChaseSounds) {
+		pspChaseQuiet = false;
+		return;
+	}
+	const CVector &c = TheCamera.GetPosition();
+	CVehicle *mine = FindPlayerVehicle();
+	float best = SQR(110.0f);	// (VEHICLE_SIREN_MAX_DIST, declared further down)
+	CVehiclePool *vp = CPools::GetVehiclePool();
+	for (int i = vp->GetSize() - 1; i >= 0; i--) {
+		CVehicle *v = vp->GetSlot(i);
+		if (v == nil || v == mine || !v->m_bSirenOrAlarm || v->GetModelIndex() == MI_MRWHOOP ||
+		    v->GetStatus() == STATUS_ABANDONED || v->GetStatus() == STATUS_WRECKED)
+			continue;
+		const CVector &p = v->GetPosition();
+		float d = sq(p.x - c.x) + sq(p.y - c.y) + sq((p.z - c.z) * 0.2f);
+		if (d < best) {
+			best = d;
+			pspSirenVeh = v;
+		}
+	}
+	uint32 now = CTimer::GetTimeInMilliseconds();
+	if (pspSirenVeh)
+		pspChaseQuietUntil = now + 2000;
+	pspChaseQuiet = pspChaseQuietUntil > now && pspChaseQuietUntil - now <= 2000;
+	if (pspChaseQuiet)
+		pspChaseQuietFrames++;
+}
+#endif
 
 #ifndef GTA_PS2
 #define CHANNEL_PLAYER_VEHICLE_ENGINE m_nActiveSamples
@@ -909,6 +980,15 @@ cAudioManager::ProcessVehicle(CVehicle *veh)
 		params.m_fVelocityChange = params.m_pVehicle->AutoPilot.m_fMaxTrafficSpeed * 0.02f;
 	else
 		params.m_fVelocityChange = DotProduct(params.m_pVehicle->m_vecMoveSpeed, params.m_pVehicle->GetForward());
+#ifdef PSP
+	if (pspChaseQuiet && FindPlayerVehicle() != veh && !PspEmergencyVehicle(veh)) {
+		// chase: other traffic keeps only its one-off sounds (doors, bullet hits)
+		ProcessVehicleOneShots(params);
+		if (params.m_pVehicle->m_vehType == VEHICLE_TYPE_CAR)
+			((CAutomobile*)veh)->m_fVelocityChangeForAudio = params.m_fVelocityChange;
+		return;
+	}
+#endif
 	switch (params.m_pVehicle->m_vehType) {
 	case VEHICLE_TYPE_CAR:
 		UpdateGasPedalAudio((CAutomobile *)veh);
@@ -1928,6 +2008,11 @@ cAudioManager::UsesSirenSwitching(uint32 model)
 bool8
 cAudioManager::ProcessVehicleSirenOrAlarm(cVehicleParams& params)
 {
+#ifdef PSP
+	// chase: one siren only, the nearest (and the player's own)
+	if (pspChaseQuiet && params.m_pVehicle != pspSirenVeh && params.m_pVehicle != FindPlayerVehicle())
+		return FALSE;
+#endif
 	if (params.m_fDistance < SQR(VEHICLE_SIREN_MAX_DIST)) {
 		CVehicle *veh = params.m_pVehicle;
 		if (veh->m_bSirenOrAlarm || veh->IsAlarmOn()) {

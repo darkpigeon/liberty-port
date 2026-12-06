@@ -1,4 +1,7 @@
 #include "common.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#endif
 #include "platform.h"
 
 #include "Game.h"
@@ -271,6 +274,11 @@ CGame::InitialiseRenderWare(void)
 	PUSH_MEMID(MEMID_TEXTURES);
 	CFont::Initialise();
 	CHud::Initialise();
+#ifdef PSP
+	// kept loaded the whole time: into the free VRAM (drawn from there)
+	pspTxdToVram(CTxdStore::FindTxdSlot("fonts"), "fonts");
+	pspTxdToVram(CTxdStore::FindTxdSlot("hud"), "hud");
+#endif
 	POP_MEMID();
 	// TODO: define
 	CPlayerSkin::Initialise();
@@ -435,6 +443,9 @@ bool CGame::Initialise(const char* datFile)
 	CTxdStore::LoadTxd(particleTxdSlot, "MODELS/PARTICLE.TXD");
 	CTxdStore::AddRef(particleTxdSlot);
 	CTxdStore::SetCurrentTxd(gameTxdSlot);
+#ifdef PSP
+	pspTxdToVram(particleTxdSlot, "particle");
+#endif
 	LoadingScreen("Loading the Game", "Setup game variables", nil);
 	POP_MEMID();
 
@@ -513,6 +524,12 @@ bool CGame::Initialise(const char* datFile)
 
 	CFileLoader::LoadLevel("GTA3.DAT");
 #endif
+#ifdef PSP
+	pspTxdToVram(gameTxdSlot, "generic");
+#endif
+#ifdef PSP_LITE
+	pspMemMark("gta3.dat");
+#endif
 
 	CWorld::AddParticles();
 	CVehicleModelInfo::LoadVehicleColours();
@@ -550,6 +567,9 @@ bool CGame::Initialise(const char* datFile)
 	CStreaming::LoadAllRequestedModels(false);
 #if GTA_VERSION > GTA3_PS2_160
 	printf("Streaming uses %zuK of its memory", CStreaming::ms_memoryUsed / 1024); // original modifier was %d
+#endif
+#ifdef PSP_LITE
+	pspMemMark("initial streaming");
 #endif
 
 	LoadingScreen("Loading the Game", "Load animations", GetRandomSplashScreen());
@@ -1012,6 +1032,11 @@ void CGame::InitialiseWhenRestarting(void)
 	CTimer::Update();
 	
 	DMAudio.ChangeMusicMode(MUSICMODE_GAME);
+#ifdef PSP
+	// a loaded save (or a restart): the emergency reserve is taken back if
+	// it was used
+	pspStartAfterRelease("loaded save");
+#endif
 }
 
 void CGame::Process(void) 

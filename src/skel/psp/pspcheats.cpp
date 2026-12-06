@@ -4,6 +4,7 @@
 // Cross applies, Circle closes.
 #ifdef PSP
 #include <pspctrl.h>
+#include <psppower.h>
 #include "common.h"
 #include "Font.h"
 #include "Sprite2d.h"
@@ -345,6 +346,60 @@ pspCheatMenuDraw(void)
 		CFont::SetScale(SCREEN_SCALE_X(0.45f), SCREEN_SCALE_Y(0.9f));
 		printLine(SCREEN_SCALE_X(30.0f), SCREEN_SCALE_FROM_BOTTOM(60.0f), message, CRGBA(120, 230, 120, 255));
 	}
+	CFont::DrawFonts();
+	CFont::SetDropShadowPosition(0);
+}
+
+// The memory counter (ram_counter=1 in psp_settings.txt), top left:
+//   RAM 13583 / 15360 KB         the heap: in use / its size
+//   streaming 5184 / 5241 KB     streamed models: loaded / the budget
+//   fps 24.3                     frames drawn a second (the last quarter second)
+//   CPU 333 MHz set, 198 measured   the clock the system reports, and the
+//                                   speed measured (every second, psp.cpp)
+// Worked out 4 times a second (the heap's numbers walk its free lists).
+extern uint32 pspCpuMHz;
+uint32 pspMeasureCpuMHz(void);	// (psp.cpp)
+void
+pspRamCounterDraw(void)
+{
+	if(!pspTune.ramCounter || pspHeapSizeKB() == 0)
+		return;
+	static char line1[48], line2[48], line3[32], line4[48];
+	// (a struct: the small-data area is full)
+	static struct { uint32 lastMs; int frames; int updates; } t;
+	uint32 now = CTimer::GetTimeInMillisecondsPauseMode();
+	t.frames++;
+	if(line1[0] == '\0' || now - t.lastMs >= 250){
+		int ms = (int)(now - t.lastMs);
+		int fps10 = ms > 0 && line1[0] ? t.frames * 10000 / ms : 0;
+		t.lastMs = now;
+		t.frames = 0;
+		snprintf(line1, sizeof(line1), "RAM %d / %d KB", pspHeapUsedKB(), pspHeapSizeKB());
+		snprintf(line2, sizeof(line2), "streaming %d / %d KB",
+			(int)(CStreaming::ms_memoryUsed/1024), (int)(CStreaming::ms_memoryAvailable/1024));
+		snprintf(line3, sizeof(line3), "fps %d.%d", fps10/10, fps10%10);
+		// (the PERF lines measure it every second when they're on;
+		// otherwise here, once a second: two short loops, well under 1 ms)
+		if(!pspTune.showFps && (t.updates++ & 3) == 0)
+			pspMeasureCpuMHz();
+		snprintf(line4, sizeof(line4), "CPU %d MHz set, %d measured",
+			scePowerGetCpuClockFrequencyInt(), (int)pspCpuMHz);
+	}
+	CFont::SetBackgroundOff();
+	CFont::SetPropOn();
+	CFont::SetJustifyOff();
+	CFont::SetRightJustifyOff();
+	CFont::SetCentreOff();
+	CFont::SetWrapx(SCREEN_WIDTH);
+	CFont::SetFontStyle(FONT_BANK);
+	CFont::SetDropShadowPosition(1);
+	CFont::SetDropColor(CRGBA(0, 0, 0, 255));
+	CFont::SetScale(SCREEN_SCALE_X(0.35f), SCREEN_SCALE_Y(0.7f));
+	float x = SCREEN_SCALE_X(4.0f), y = SCREEN_SCALE_Y(3.0f);
+	printLine(x, y, line1, CRGBA(120, 230, 120, 255));
+	printLine(x, y + SCREEN_SCALE_Y(13.0f), line2, CRGBA(120, 230, 120, 255));
+	printLine(x, y + SCREEN_SCALE_Y(26.0f), line3, CRGBA(120, 230, 120, 255));
+	printLine(x, y + SCREEN_SCALE_Y(39.0f), line4, CRGBA(120, 230, 120, 255));
 	CFont::DrawFonts();
 	CFont::SetDropShadowPosition(0);
 }

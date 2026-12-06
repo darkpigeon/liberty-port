@@ -99,6 +99,7 @@ add_library(librw
     psp/pspdevice.cpp
     psp/psppipe.cpp
     psp/rwpsp.h
+    psp/pspmodel.h
 )
 add_library(librw::librw ALIAS librw)
 

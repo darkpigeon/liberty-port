@@ -1,6 +1,9 @@
 #include "common.h"
 
 #include "AudioManager.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#endif
 #include "audio_enums.h"
 
 #include "AudioScriptObject.h"
@@ -533,6 +536,9 @@ cAudioManager::ServiceSoundEffects()
 	}
 	m_nActiveQueue = m_nActiveQueue == 1 ? 0 : 1;
 	ProcessReverb();
+#ifdef PSP
+	pspChaseSoundsUpdate();
+#endif
 	ProcessSpecial();
 	ClearRequestedQueue();
 	InterrogateAudioEntities();
@@ -655,8 +661,16 @@ cAudioManager::AddSampleToRequestedQueue()
 	if (m_sQueueSample.m_nSampleIndex < TOTAL_AUDIO_SAMPLES) {
 		finalPriority = m_sQueueSample.m_nPriority * (MAX_VOLUME - m_sQueueSample.m_nVolume);
 		sampleIndex = m_nRequestedCount[m_nActiveQueue];
-		if (sampleIndex >= m_nActiveSamples) {
-			sampleIndex = m_aRequestedOrderList[m_nActiveQueue][m_nActiveSamples - 1];
+#ifdef PSP
+		// in a chase (wanted level 2+), at most chase_sound_limit sounds:
+		// the most important and loudest, as when all channels are taken
+		extern int pspSoundLimitNow;
+		uint8 limit = pspSoundLimitNow > 0 && pspSoundLimitNow < m_nActiveSamples ? pspSoundLimitNow : m_nActiveSamples;
+#else
+		uint8 limit = m_nActiveSamples;
+#endif
+		if (sampleIndex >= limit) {
+			sampleIndex = m_aRequestedOrderList[m_nActiveQueue][limit - 1];
 			if (m_aRequestedQueue[m_nActiveQueue][sampleIndex].m_nFinalPriority <= finalPriority)
 				return;
 		} else

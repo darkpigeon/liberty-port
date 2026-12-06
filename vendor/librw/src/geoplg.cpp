@@ -279,6 +279,10 @@ readNativeData(Stream *stream, int32 len, void *object, int32 o, int32 s)
 			return d3d8::readNativeData(stream, len, object, o, s);
 		else if(platform == PLATFORM_D3D9)
 			return d3d9::readNativeData(stream, len, object, o, s);
+#if defined(RW_PSP)
+		else if(platform == PLATFORM_PSP)
+			return psp::readNativeData(stream, len, object, o, s);	// (converted for the PSP)
+#endif
 		else{
 			fprintf(stderr, "unknown platform %d\n", platform);
 			stream->seek(len);

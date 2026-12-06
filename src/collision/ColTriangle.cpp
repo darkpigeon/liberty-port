@@ -22,6 +22,27 @@ CColTrianglePlane::Set(const CVector &va, const CVector &vb, const CVector &vc)
 	normal.z = norm.z*4096.0f;
 	dist = d*128.0f;
 }
+#elif defined(PSP)
+static inline int16
+roundTo16(float f)
+{
+	f += f < 0.0f ? -0.5f : 0.5f;
+	return f > 32767.0f ? 32767 : f < -32768.0f ? -32768 : (int16)f;
+}
+
+void
+CColTrianglePlane::Set(const CVector &va, const CVector &vb, const CVector &vc)
+{
+	CVector norm = CrossProduct(vc-va, vb-va);
+	norm.Normalise();
+	nx = roundTo16(norm.x*16384.0f);
+	ny = roundTo16(norm.y*16384.0f);
+	nz = roundTo16(norm.z*16384.0f);
+	// the distance with the rounded normal, through the triangle's centre
+	CVector centre = (va + vb + vc)/3.0f;
+	float dd = (nx*centre.x + ny*centre.y + nz*centre.z)*(1.0f/16384.0f);
+	d = roundTo16(dd*64.0f);
+}
 #else
 void
 CColTrianglePlane::Set(const CVector &va, const CVector &vb, const CVector &vc)

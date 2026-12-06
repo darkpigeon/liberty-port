@@ -1,4 +1,7 @@
 #include "common.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#endif
 
 #include "Script.h"
 #include "ScriptCommands.h"
@@ -708,6 +711,12 @@ int8 CRunningScript::ProcessCommands500To599(int32 command)
 		strncpy(name, (char*)&CTheScripts::ScriptSpace[m_nIp], KEY_LENGTH_IN_SCRIPT);
 		for (int i = 0; i < KEY_LENGTH_IN_SCRIPT; i++)
 			name[i] = tolower(name[i]);
+#ifdef PSP
+		// cutscene characters come in a batch, all loaded at once: make room
+		// before the first
+		extern void pspMakeRoomForCutsceneCharacter(const char *name);
+		pspMakeRoomForCutsceneCharacter(name);
+#endif
 		CStreaming::RequestSpecialChar(ScriptParams[0] - 1, name, STREAMFLAGS_DEPENDENCY | STREAMFLAGS_SCRIPTOWNED);
 		m_nIp += KEY_LENGTH_IN_SCRIPT;
 		return 0;
@@ -817,6 +826,9 @@ int8 CRunningScript::ProcessCommands500To599(int32 command)
 		if (model < 0)
 			model = CTheScripts::UsedObjectArray[-model].index;
 		CStreaming::SetMissionDoesntRequireModel(model);
+#ifdef PSP
+		pspScriptReleasedModel(model);	// (unloaded right away after CLEAR_CUTSCENE)
+#endif
 		return 0;
 	}
 	case COMMAND_GRAB_PHONE:
@@ -1269,6 +1281,9 @@ int8 CRunningScript::ProcessCommands600To699(int32 command)
 	case COMMAND_UNLOAD_SPECIAL_CHARACTER:
 		CollectParameters(&m_nIp, 1);
 		CStreaming::SetMissionDoesntRequireSpecialChar(ScriptParams[0] - 1);
+#ifdef PSP
+		pspScriptReleasedModel(ScriptParams[0] - 1 + MI_SPECIAL01);
+#endif
 		return 0;
 	case COMMAND_RESET_NUM_OF_MODELS_KILLED_BY_PLAYER:
 		CDarkel::ResetModelsKilledByPlayer();
@@ -1984,6 +1999,9 @@ int8 CRunningScript::ProcessCommands700To799(int32 command)
 	}
 	case COMMAND_START_CUTSCENE:
 		CCutsceneMgr::ms_cutsceneLoadStatus = 1;
+#ifdef PSP
+		pspCutsceneDrawDistance(true);	// the cutscene's draw distance, until CLEAR_CUTSCENE
+#endif
 		return 0;
 	case COMMAND_GET_CUTSCENE_TIME:
 		ScriptParams[0] = CCutsceneMgr::GetCutsceneTimeInMilleseconds();

@@ -102,6 +102,9 @@ CClumpModelInfo::SetClump(RpClump *clump)
 		assert(skinAtomic);
 		skin = RpSkinGeometryGetSkin(RpAtomicGetGeometry(skinAtomic));
 		// ignore const
+		// (a model converted for the PSP has no weights here: they're in its
+		// GE batches, already normalized by the converter)
+		if(RpSkinGetVertexBoneWeights(skin))
 		for(i = 0; i < RpGeometryGetNumVertices(RpAtomicGetGeometry(skinAtomic)); i++){
 			RwMatrixWeights *weights = (RwMatrixWeights*)&RpSkinGetVertexBoneWeights(skin)[i];
 			float sum = weights->w0 + weights->w1 + weights->w2 + weights->w3;

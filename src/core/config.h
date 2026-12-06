@@ -488,6 +488,13 @@ enum Config {
 #define BIG_IMG // Not complete - allows to read larger img files
 
 //#define SQUEEZE_PERFORMANCE
+#ifdef PSP
+	// From the Dreamcast port (dca3-game, via the reVC PSP port): spread the
+	// population, bullet and zone updates over several frames, and keep the
+	// collision vertices as 16 bit fixed point (a third of the float size)
+	#define SQUEEZE_PERFORMANCE
+	#define COMPRESSED_COL_VECTORS
+#endif
 #ifdef SQUEEZE_PERFORMANCE
 	#undef PS2_ALPHA_TEST
 	#undef NO_ISLAND_LOADING

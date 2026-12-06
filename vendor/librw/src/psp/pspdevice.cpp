@@ -249,12 +249,16 @@ static void *geFreeList[GEFREE_MAX];
 static int32 geFreeCount;
 uint32 geFreedBytesPending;
 
+static void vramTexFlushPending(void);
+static int32 vramTexPendingCount(void);
+
 static void
 geFlushFrees(void)
 {
 	for(int32 i = 0; i < geFreeCount; i++)
 		rwFree(geFreeList[i]);
 	geFreeCount = 0;
+	vramTexFlushPending();
 }
 
 // rwmem: a pointer from rwMalloc (not an aligned one)
@@ -275,15 +279,177 @@ geDeferFree(void *rwmem)
 }
 
 // an allocation failed: wait for the GE and free everything waiting
+static void kickGE(void);
 bool32
 geFlushFreesNow(void)
 {
-	if(geFreeCount == 0)
+	if(geFreeCount == 0 && vramTexPendingCount() == 0)
 		return 0;
-	geSync();
+	if(frameOpen){
+		// In the middle of a frame the GE waits at the stall address of
+		// a list that has no end yet: a full sync waits for it forever.
+		// The game froze that way entering the Malibu: a model's first
+		// draw needed 212 KB, the memory guard unloaded two models (their
+		// memory came here), and the retry synced. Hand the GE what's
+		// written so far and wait until it has run it.
+		kickGE();
+		uint32 t0 = sceKernelGetSystemTimeLow();
+		for(;;){
+			int st = sceGeListSync(ge_list_executed[0], 1);	// (peek)
+			if(st == PSP_GE_LIST_STALL_REACHED || st == PSP_GE_LIST_DONE || st < 0)
+				break;
+			if(sceKernelGetSystemTimeLow() - t0 > 1000000)
+				return 0;	// not done in 1 s: leave it to the next frame
+			sceKernelDelayThread(100);
+		}
+	}else
+		geSync();
 	geFlushFrees();
 	return 1;
 }
+
+//
+// Textures in VRAM. The VRAM holds the three colour buffers, the depth
+// buffer and the blur buffer (5 x 272 KB); the rest, 688 KB of the 2 MB,
+// was never used. Textures the game keeps loaded the whole time (fonts,
+// HUD, particles, the generic textures) are moved there after loading
+// (psp.cpp, rasterToVram): their main memory goes back to streaming, and
+// the GE reads them faster from VRAM. Blocks are 16 byte aligned, kept
+// sorted; a freed one is given back once the GE is done with the frames
+// in flight (like geDeferFree).
+//
+#define VRAMTEX_REL (5*FB_SIZE)	// after the colour, depth and blur buffers
+#define VRAMTEX_MAX 512
+struct VramTexPool
+{
+	uint32 off[VRAMTEX_MAX], size[VRAMTEX_MAX];	// blocks in use, by offset (from the VRAM start)
+	uint32 pending[VRAMTEX_MAX];	// freed, given back after the next GE sync
+	int32 n, nPending;
+	uint32 end;	// VRAM size
+};
+static VramTexPool vramPool;
+uint32 vramTexUsed, vramTexPeak, vramTexFree;	// bytes (log)
+
+static void
+vramTexRemove(uint32 off)
+{
+	for(int32 i = 0; i < vramPool.n; i++)
+		if(vramPool.off[i] == off){
+			vramTexUsed -= vramPool.size[i];
+			for(int32 j = i; j < vramPool.n-1; j++){
+				vramPool.off[j] = vramPool.off[j+1];
+				vramPool.size[j] = vramPool.size[j+1];
+			}
+			vramPool.n--;
+			return;
+		}
+}
+
+static void
+vramTexFlushPending(void)
+{
+	for(int32 i = 0; i < vramPool.nPending; i++)
+		vramTexRemove(vramPool.pending[i]);
+	vramPool.nPending = 0;
+}
+
+static int32
+vramTexPendingCount(void)
+{
+	return vramPool.nPending;
+}
+
+static uint8*
+vramTexTryAlloc(uint32 size)
+{
+	uint32 prev = VRAMTEX_REL;
+	int32 at = vramPool.n;
+	for(int32 i = 0; i < vramPool.n; i++){
+		if(vramPool.off[i] - prev >= size){
+			at = i;
+			break;
+		}
+		prev = vramPool.off[i] + vramPool.size[i];
+	}
+	if(at == vramPool.n && vramPool.end - prev < size)
+		return nil;
+	for(int32 j = vramPool.n; j > at; j--){
+		vramPool.off[j] = vramPool.off[j-1];
+		vramPool.size[j] = vramPool.size[j-1];
+	}
+	vramPool.off[at] = prev;
+	vramPool.size[at] = size;
+	vramPool.n++;
+	vramTexUsed += size;
+	if(vramTexUsed > vramTexPeak)
+		vramTexPeak = vramTexUsed;
+	return (uint8*)sceGeEdramGetAddr() + prev;
+}
+
+// a block of VRAM for a texture's pixels (16 byte aligned), nil when it
+// doesn't fit (the texture stays in main memory then)
+uint8*
+vramTexAlloc(uint32 size)
+{
+	if(!geInitialised || size == 0 || vramPool.n >= VRAMTEX_MAX)
+		return nil;
+	if(vramPool.end == 0){
+		vramPool.end = sceGeEdramGetSize();
+		if(vramPool.end > 2*1024*1024)
+			vramPool.end = 2*1024*1024;	// (what every PSP has without asking for more)
+	}
+	size = (size + 15) & ~15u;
+	uint8 *p = vramTexTryAlloc(size);
+	if(p == nil && vramPool.nPending > 0){
+		// freed ones still waiting for the GE (a restart's textures)
+		geFlushFreesNow();
+		p = vramTexTryAlloc(size);
+	}
+	vramTexFree = vramPool.end - VRAMTEX_REL - vramTexUsed;
+	return p;
+}
+
+bool32
+isVramTex(const void *p)
+{
+	uintptr a = (uintptr)p & 0x0FFFFFFF, base = (uintptr)sceGeEdramGetAddr() & 0x0FFFFFFF;
+	return a >= base && a < base + 4*1024*1024;
+}
+
+// the texture is gone: its VRAM is given back once the GE is done with it
+void
+vramTexDeferFree(void *p)
+{
+	if(p == nil)
+		return;
+	uint32 off = (uint32)(((uintptr)p & 0x0FFFFFFF) - ((uintptr)sceGeEdramGetAddr() & 0x0FFFFFFF));
+	if(!geInitialised){
+		vramTexRemove(off);
+		return;
+	}
+	if(vramPool.nPending == VRAMTEX_MAX){
+		geSync();
+		vramTexFlushPending();
+	}
+	vramPool.pending[vramPool.nPending++] = off;
+	vramTexFree = vramPool.end - VRAMTEX_REL - vramTexUsed;
+}
+
+// a checksum of the textures in VRAM (the system's save / load dialog is
+// checked not to draw over them)
+static uint32
+vramTexHash(void)
+{
+	uint32 h = 2166136261u;
+	const uint8 *base = (const uint8*)((uintptr)sceGeEdramGetAddr() | 0x40000000);	// (uncached)
+	for(int32 i = 0; i < vramPool.n; i++){
+		const uint32 *w = (const uint32*)(base + vramPool.off[i]);
+		for(uint32 k = 0; k < vramPool.size[i]/4; k += 16)	// (every 64th byte: enough to notice)
+			h = (h ^ w[k]) * 16777619u;
+	}
+	return h;
+}
+uint32 vramTexDialogDamage;	// times a system dialog changed them (log)
 
 static void
 presentPending(void)
@@ -621,6 +787,26 @@ evictRaster(Raster *raster)
 		ge.texRaster = nil;
 }
 
+// Cutouts, from the Dreamcast port's punch-through list: the game sets an
+// alpha test reference of 128 + its reference for the models whose texture
+// alpha only cuts out shapes (trees, fences; CutoutModels.cpp in the game).
+// Those are drawn with the alpha test at half and no blending: the GE
+// doesn't read the frame buffer for them and they write depth like solid
+// geometry. Only when the alpha comes from the texture alone: with vertex
+// or material alpha (a model fading in) they blend as before, with the
+// game's reference from the low 7 bits (alphaRefInUse).
+enum { CUTOUT_MARK = 128, CUTOUT_REF = 128 };
+static inline int32
+isCutout(void)
+{
+	return rs.textureAlpha && !rs.vertexAlpha && rs.alphaRef >= CUTOUT_MARK;
+}
+static inline int32
+alphaRefInUse(void)
+{
+	return rs.alphaRef >= CUTOUT_MARK ? rs.alphaRef - CUTOUT_MARK : rs.alphaRef;
+}
+
 // Bring GE state in line with the RW state
 void
 flushRenderState(void)
@@ -669,6 +855,10 @@ flushRenderState(void)
 	if(doState){
 	// blending
 		int32 blend = rs.vertexAlpha || rs.textureAlpha;
+		// cutout (see isCutout): texture alpha only, drawn with alpha test
+		int32 cutout = isCutout();
+		if(cutout)
+			blend = 0;
 		if(force || blend != ge.blend){
 			if(blend) sceGuEnable(GU_BLEND);
 			else sceGuDisable(GU_BLEND);
@@ -689,15 +879,16 @@ flushRenderState(void)
 		}
 
 		// alpha test, only together with blending like the other backends
-		int32 at = blend && rs.alphaFunc != ALPHAALWAYS;
+		// (and for cutouts, which replace the blending with it)
+		int32 at = cutout || (blend && rs.alphaFunc != ALPHAALWAYS);
 		if(force || at != ge.alphaTest){
 			if(at) sceGuEnable(GU_ALPHA_TEST);
 			else sceGuDisable(GU_ALPHA_TEST);
 			ge.alphaTest = at;
 		}
 		if(at){
-			int32 func = alphaFuncMap[rs.alphaFunc];
-			int32 ref = rs.alphaRef;
+			int32 func = cutout ? GU_GEQUAL : alphaFuncMap[rs.alphaFunc];
+			int32 ref = cutout ? CUTOUT_REF : alphaRefInUse();
 			if(force || func != ge.alphaFunc || ref != ge.alphaRef){
 				sceGuAlphaFunc(func, ref, 0xFF);
 				ge.alphaFunc = func;
@@ -832,7 +1023,7 @@ describeDrawState(char *buf, int32 len)
 bool32
 getAlphaBlend(void)
 {
-	return rs.vertexAlpha || rs.textureAlpha;
+	return (rs.vertexAlpha || rs.textureAlpha) && !isCutout();
 }
 
 static void *getRenderState(int32 state);
@@ -1021,6 +1212,17 @@ bakeFrameStart(void)
 	}
 }
 
+// A texture's data or a vertex buffer moved (a shared texture got its own
+// copy, psp.cpp; a compact model was instanced again with another layout,
+// psppipe.cpp): the recorded commands hold those addresses, so record
+// everything again.
+// The pool isn't touched, the GE may still be reading this frame's replays.
+void
+bakeInvalidate(void)
+{
+	bakeEpoch++;
+}
+
 // everything a mesh draw may set, except the matrices, the lights and the
 // fog distances (set outside the recorded commands)
 static void
@@ -1206,6 +1408,22 @@ setupLights(Atomic *atomic)
 	}
 	numGeLights = n;
 	return 1;
+}
+
+// A model without normals gets nothing from the directional and point
+// lights on the PC (librw's missing normal is zero), only the ambient. The
+// GE would light it with whatever normal it falls back to, and for compact
+// positions (psppipe.cpp) through a world matrix that also holds the
+// decoding scale: switch the lights off for it, the ambient stays.
+void
+disableDiffuseLights(void)
+{
+	if(lightCache.n != 0){
+		for(int32 i = 0; i < 4; i++)
+			sceGuDisable(GU_LIGHT0+i);
+		lightCache.n = 0;
+	}
+	numGeLights = 0;
 }
 
 static inline uint32
@@ -1538,8 +1756,17 @@ static bool overlayValid;
 static unsigned int *overlayStart;
 uint32 overlayBytes;	// size of the last copy (log)
 
+// a texture moved (rasterToVram): the copy holds its old address
+void
+overlayInvalidate(void)
+{
+	overlayValid = false;
+}
+
 void invalidateLightingCache(void);
-static void
+// GE state set behind the device's caches (sceGu calls): everything is
+// sent again (also psppipe.cpp, the cars' shine)
+void
 forgetGeState(void)
 {
 	invalidateGeState();
@@ -1903,6 +2130,7 @@ utilityDialog(int32 (*step)(void))
 		pendingIdx = -1;
 	}
 	listCached = false;
+	uint32 vramHash = vramTexHash();
 	uint8 *edram = (uint8*)sceGeEdramGetAddr();
 	int32 bg = dispIdx;
 	int32 bufs[2], nb = 0;
@@ -1941,6 +2169,8 @@ utilityDialog(int32 (*step)(void))
 		if(!more)
 			break;
 	}
+	if(vramTexHash() != vramHash)
+		vramTexDialogDamage++;
 	// the game's next frame goes into a buffer that isn't on screen
 	drawIdx = dispIdx == 0 ? 1 : 0;
 	pendingIdx = -1;

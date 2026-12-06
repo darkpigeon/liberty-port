@@ -1,4 +1,7 @@
 #include "common.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#endif
 
 #include "General.h"
 #include "CutsceneMgr.h"
@@ -348,6 +351,12 @@ void
 CCutsceneMgr::DeleteCutsceneData(void)
 {
 	if (!ms_loaded) return;
+#ifdef PSP
+	// CLEAR_CUTSCENE (or a restart): back to the draw distance of
+	// psp_settings, the emergency reserve taken back if the cutscene used it
+	pspCutsceneDrawDistance(false);
+	pspCutsceneCleared();
+#endif
 
 	ms_cutsceneProcessing = false;
 	ms_useLodMultiplier = false;

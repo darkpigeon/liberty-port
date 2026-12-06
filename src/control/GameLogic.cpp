@@ -1,4 +1,7 @@
 #include "common.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#endif
 
 #include "GameLogic.h"
 #include "Clock.h"
@@ -61,6 +64,11 @@ CGameLogic::SortOutStreamingAndMemory(const CVector &pos)
 	CGame::DrasticTidyUpMemory(true);
 	CStreaming::LoadScene(pos);
 	CTimer::Update();
+#ifdef PSP
+	// (DrasticTidyUpMemory above does little with malloc): the emergency
+	// reserve is taken back if it was used, released models go
+	pspStartAfterRelease("respawn");
+#endif
 }
 
 void

@@ -30,18 +30,103 @@ struct PspTune
 	int fpsCounter;		// 1: "FPS : 30" at the bottom right of the screen
 	int colourFilter;	// 0 off, 1 PC (flat tint), 2 LCS (PS2 brightness, half its tint), 3 PS2 (exact console filter)
 	int motionBlur;		// 0 off, 1 LCS-like trails when driving fast, 2 stronger
+	int sfxAdpcm;		// 1: sound effects and speech kept as 4-bit ADPCM (a quarter of the memory)
+	int ramCounter;		// 1: memory in use at the top left of the screen
+	int musicBufferMs;	// decoded music/speech each stream keeps ahead (memory: 64 KB a second at 16 kHz)
+	int batchDiscOrder;	// testing aid: 1 = batch loads in disc order (the old way), 0 = biggest file first
+	int malibuThin;		// malibu_crowd=0: every second dancer in the Malibu hidden (outside missions); 0 = all drawn
 };
 
 extern PspTune pspTune;
+// memory the sound effects cache takes: sfx_cache_kb is what it holds as
+// plain 16-bit samples, ADPCM takes 68 bytes for every 128 samples (256 bytes)
+static inline int pspSfxCacheMemKB(void) { return pspTune.sfxAdpcm ? pspTune.sfxCacheKB * 68 / 256 : pspTune.sfxCacheKB; }
 extern float pspDynDrawDistance;	// draw distance in use (auto quality)
+// Draw distance for cutscenes, apart from draw_distance (fixed, no setting):
+// in use from the script's START_CUTSCENE to its CLEAR_CUTSCENE (or the
+// cutscene's data deleted on a restart). The far clip is never more than
+// the time cycle's either.
+#ifdef PSP_LITE
+#define PSP_CUTSCENE_DRAW_DISTANCE (500.0f)
+#else
+#define PSP_CUTSCENE_DRAW_DISTANCE (800.0f)
+#endif
+// (a struct: the small-data area is full)
+struct PspCutsceneDraw {
+	bool on;
+	int pad[3];
+};
+extern PspCutsceneDraw pspCutsceneDraw;
+void pspCutsceneDrawDistance(bool on);	// START_CUTSCENE / CLEAR_CUTSCENE
+void pspCutsceneCleared(void);	// CLEAR_CUTSCENE: models let go of unloaded, the emergency reserve taken back if used (psp.cpp)
+void pspScriptReleasedModel(int32 id);	// mark_model_as_no_longer_needed / unload_special_character
+void pspStartAfterRelease(const char *why, bool unloadForReserve = false);
+void pspRefillStreets(const char *why);
+// during that refill: the traffic's count (random cars with a driver, random
+// pedestrians on foot) the caps compare with, instead of the game's counts
+// (which have parked and empty cars, and the script's characters); -1: off
+extern int pspRefillCars, pspRefillPeds;
+// counted for the PROF chase line (psp.cpp), cleared every 60 frames:
+// chase route searches (CarCtrl.cpp) and the cycles they took, the ones a
+// reused route saved; collision triangles of the other model looked at
+// (Collision.cpp), triangles looked at to lay shadows (Shadows.cpp)
+extern uint32 pspRouteSearches, pspRouteReused, pspRouteCycles, pspColTris, pspShadowTris;
+int pspRefillAddCars(int have, int want);	// CarCtrl.cpp: up to 100 tries, the cars added
+int pspRefillAddPeds(int have, int want);	// Population.cpp: up to 100 tries, the people added	// CLEAR_CUTSCENE, leaving an interior: people and traffic all at once when their models are back (psp.cpp)	// SET_AREA_VISIBLE, respawn, loaded save (and CLEAR_CUTSCENE): the same for 5 s
+float pspDrawDistanceNow(void);	// the one in use now: cutscene or pspDynDrawDistance
 extern float pspDynLodScale;	// lod scale in use
 extern float pspDynDensity;	// people/traffic multiplier in use (auto quality, 0.6 - 1)
 extern float pspDynDetail;
 extern int pspFpsShown;	// frames per second for the on-screen counter	// share of lod_scale in use (auto quality, 0.6 - 1)
 
 void pspLoadTune(void);
+int pspMemFailureCount(void);	// failed allocations so far (psp.cpp)
+// characters (peds, the player included) drawn: this frame, and over the
+// WHERE line's window (CPed::Render counts, psCameraShowRaster sums up)
+struct PspPedDraws {
+	int frame, sum, max, frames;
+	// per ped pool slot: the frame it was last drawn, and when it was last
+	// logged as not drawn (and why) for the "character not drawn" lines
+	uint32 drawnFrame[NUMPEDS], loggedFrame[NUMPEDS];
+	uint8 loggedWhy[NUMPEDS];
+	// animation (CWorld::Process, summed over the PROF window): characters
+	// animated on screen, posed, pose skipped; frames in crowd mode
+	int animated, posed, skipped, crowdFrames, animFrames;
+	uint32 geWaitMark;	// GE wait counter at the last PROF lines
+	uint32 clearSince;	// frame the screen was last faded or a menu up (not-drawn check)
+	// Skeletons (CPed::PreRender): the bones' matrices are rebuilt only when
+	// the pose or the ped's place changed. Per ped pool slot: the frame its
+	// pose was last made / last skipped (CWorld::Process), the frame its
+	// skeleton was last rebuilt, for which clump and at which matrix
+	uint32 posedFrame[NUMPEDS], skippedFrame[NUMPEDS], skelFrame[NUMPEDS];
+	void *skelClump[NUMPEDS];
+	float skelMatrix[NUMPEDS][12];
+	// over the PROF window: skeletons rebuilt, kept; time rebuilding (us)
+	int skelRebuilt, skelKept;
+	uint32 skelUs;
+};
+extern PspPedDraws pspPedDraws;
 int pspStreamingBudget(void);	// bytes for streamed models
 void pspMemMark(const char *what);	// logs heap use
+void pspTxdToVram(int slot, const char *what);	// a loaded TXD's textures into the free VRAM (psp.cpp)
+void pspMeasureFixedData(int step);	// PSP-1000: measures the fixed game data while loading (psp.cpp)
+int pspSfxCacheUsedKB(void);
+extern int pspChaseSounds;	// chase_sounds in psp_settings.txt (psp.cpp)
+extern int pspDeadBodyLimit;	// dead_body_limit in psp_settings.txt (psp.cpp)
+void pspLimitDeadBodies(void);	// every frame (Population.cpp)
+extern int pspChaseSoundLimit;	// chase_sound_limit in psp_settings.txt (psp.cpp)
+extern int pspSoundLimitNow;	// that, while wanted 2+ (AudioLogic.cpp)
+extern uint32 pspSoundLimitFrames;	// frames with it, for the PROF audio line
+extern bool pspChaseQuiet;	// lighter sounds now: a siren is near (AudioLogic.cpp)
+extern uint32 pspChaseQuietFrames;	// frames with them, for the PROF audio line
+void pspChaseSoundsUpdate(void);
+extern uint32 pspAudioGameUs;	// DMAudio.Service's time on the game thread (main.cpp)
+void pspAudioProfLine(uint32 gameUs, int frames);	// the PROF audio line (sampman_psp.cpp)	// sound effects in the cache (sampman_psp.cpp)
+int pspSfxCacheFlush(void);	// drop the effects that aren't playing, KB freed (sampman_psp.cpp)
+void *pspTryMalloc(size_t size);
+int pspHeapUsedKB(void);	// memory in use / the heap's size (psp.cpp)
+int pspHeapSizeKB(void);
+void pspRamCounterDraw(void);	// the on-screen memory counter (pspcheats.cpp)	// malloc that just fails when there's no room (psp.cpp; free() it)
 
 // Frame profiler (ms per frame in re3_log.txt), slots:
 //  0 process 1 renderlist 2 scene 3 effects 4 2d 5 menus 6 endframe 7 horizon

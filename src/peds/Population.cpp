@@ -447,6 +447,76 @@ CPopulation::Update()
 	}
 }
 
+#ifdef PSP
+extern void pspLog(const char *str);
+
+// At most dead_body_limit dead characters (psp_settings.txt, 12) lie around
+// (from the reVC PSP port): past that, random characters' bodies fade out
+// the original way (bFadeOut: ManagePopulation removes them when faded; off
+// screen first, then the ones dead longest). The scripts' characters count
+// but are left for the scripts to remove. Every frame (psp.cpp).
+void
+pspLimitDeadBodies(void)
+{
+	if (pspDeadBodyLimit <= 0)
+		return;
+	CPed *player = FindPlayerPed();
+	int poolSize = CPools::GetPedPool()->GetSize();
+	int dead = 0;
+	for (int i = poolSize - 1; i >= 0; i--) {
+		CPed *ped = CPools::GetPedPool()->GetSlot(i);
+		if (ped && ped != player && !ped->bInVehicle && !ped->bFadeOut && ped->DyingOrDead())
+			dead++;
+	}
+	static int told;
+	while (dead > pspDeadBodyLimit) {
+		CPed *pick = nil;
+		bool pickSeen = true;
+		for (int i = poolSize - 1; i >= 0; i--) {
+			CPed *ped = CPools::GetPedPool()->GetSlot(i);
+			if (ped == nil || ped == player || ped->m_nPedState != PED_DEAD || ped->bFadeOut || !ped->CanBeDeleted())
+				continue;
+			bool seen = ped->GetIsOnScreen();
+			if (pick == nil || pickSeen && !seen ||
+			    seen == pickSeen && ped->m_bloodyFootprintCountOrDeathTime < pick->m_bloodyFootprintCountOrDeathTime) {
+				pick = ped;
+				pickSeen = seen;
+			}
+		}
+		if (pick == nil)
+			break;	// (the rest are the scripts' or still dying)
+		if (told < 3) {
+			told++;
+			char b[120];
+			snprintf(b, sizeof(b), "BODIES %d dead, over dead_body_limit %d: a random one fades out%s\n",
+				dead, pspDeadBodyLimit, told == 3 ? " (not logged again)" : "");
+			pspLog(b);
+		}
+		pick->bFadeOut = true;
+		dead--;
+	}
+}
+
+// The street refill (psp.cpp): people placed from 10 m (as at the start of
+// the game) until the random ones on foot are what the density wants
+int
+pspRefillAddPeds(int have, int want)
+{
+	int added = 0;
+	for (int i = 0; i < 100 && have + added < want; i++) {
+		int before = CPools::GetPedPool()->GetNoOfUsedSpaces();
+		pspRefillPeds = have + added;
+		CPopulation::AddToPopulation(10.0f, CPopulation::PedCreationDistMultiplier() * (MIN_CREATION_DIST + CREATION_RANGE),
+			10.0f, CPopulation::PedCreationDistMultiplier() * (MIN_CREATION_DIST + CREATION_RANGE));
+		int now = CPools::GetPedPool()->GetNoOfUsedSpaces();
+		if (now > before)
+			added += now - before;
+	}
+	pspRefillPeds = -1;
+	return added;
+}
+#endif
+
 void
 CPopulation::GeneratePedsAtStartOfGame()
 {
@@ -611,7 +681,11 @@ CPopulation::AddToPopulation(float minDist, float maxDist, float minDistOffScree
 	pspPedsWanted = maxPossiblePedsForArea;
 #endif
 
+#ifdef PSP
+	if ((pspRefillPeds >= 0 ? pspRefillPeds : ms_nTotalPeds) < maxPossiblePedsForArea || addCop) {
+#else
 	if (ms_nTotalPeds < maxPossiblePedsForArea || addCop) {
+#endif
 		int decisionThreshold = CGeneral::GetRandomNumberInRange(0, 1000);
 		if (decisionThreshold < zoneInfo.copDensity || addCop) {
 			pedTypeToAdd = PEDTYPE_COP;
@@ -1127,7 +1201,12 @@ CPopulation::ManagePopulation(void)
 		CPed *ped = CPools::GetPedPool()->GetSlot(poolIndex);
 
 		if (ped && !ped->IsPlayer() && ped->CanBeDeleted() && !ped->bInVehicle) {
+#ifdef PSP
+			// random bodies fade after 20 s (60 s on the PC: memory and drawing)
+			if (ped->m_nPedState == PED_DEAD && CTimer::GetTimeInMilliseconds() - ped->m_bloodyFootprintCountOrDeathTime > 20000)
+#else
 			if (ped->m_nPedState == PED_DEAD && CTimer::GetTimeInMilliseconds() - ped->m_bloodyFootprintCountOrDeathTime > 60000)
+#endif
 				ped->bFadeOut = true;
 
 			if (ped->bFadeOut && CVisibilityPlugins::GetClumpAlpha(ped->GetClump()) == 0) {

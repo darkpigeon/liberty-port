@@ -95,6 +95,13 @@ void CCarGenerator::DoInternalProcessing()
 		}
 		if (!groundFound) {
 			debug("CCarGenerator::DoInternalProcessing - can't find ground z for new car x = %f y = %f \n", m_vecPos.x, m_vecPos.y);
+#ifdef PSP
+			// It tries again at the next pass (every 4 frames) without a wait,
+			// each a 2 km vertical line through the area's collision models
+			// (up to 10 ms a frame in the reVC PSP port): wait 5 s (its
+			// collision may load meanwhile)
+			m_nTimer = CTimer::GetTimeInMilliseconds() + 5000;
+#endif
 		}else{
 			CAutomobile* pCar;
 

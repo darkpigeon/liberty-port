@@ -3,6 +3,7 @@
 #include "CarCtrl.h"
 #ifdef PSP
 #include "../skel/psp/psptune.h"
+uint32 pspRouteSearches, pspRouteReused, pspRouteCycles;	// (profiling, psp.cpp)
 #endif
 
 #include "Accident.h"
@@ -111,6 +112,27 @@ CCarCtrl::GenerateRandomCars()
 		GenerateEmergencyServicesCar();
 }
 
+#ifdef PSP
+// The street refill (psp.cpp): cars placed until the traffic (random cars
+// with a driver) is what the density wants, the cap counting only those.
+int
+pspRefillAddCars(int have, int want)
+{
+	int added = 0;
+	for (int i = 0; i < 100 && have + added < want; i++) {
+		int before = CCarCtrl::NumRandomCars;
+		pspRefillCars = have + added;
+		CCarCtrl::GenerateOneRandomCar();
+		if (CCarCtrl::NumRandomCars > before)
+			added += CCarCtrl::NumRandomCars - before;
+	}
+	pspRefillCars = -1;
+	if (added)
+		CTheCarGenerators::GenerateEvenIfPlayerIsCloseCounter = 20;
+	return added;
+}
+#endif
+
 void
 CCarCtrl::GenerateOneRandomCar()
 {
@@ -123,12 +145,25 @@ CCarCtrl::GenerateOneRandomCar()
 	CZoneInfo zone;
 	CTheZones::GetZoneInfoForTimeOfDay(&vecTargetPos, &zone);
 	pPlayer->m_nTrafficMultiplier = pPlayer->m_fRoadDensity * zone.carDensity;
-	if (NumRandomCars >= pPlayer->m_nTrafficMultiplier * CarDensityMultiplier * CIniFile::CarNumberMultiplier
 #ifdef PSP
-		* pspTune.carDensity * pspDynDensity	// car_density, auto quality
-#endif
-		)
+	// Police cars after a wanted player count in the traffic's quota, checked
+	// first (from the reVC PSP port): with a low car_density the ordinary
+	// traffic filled it and hardly any police car came. When one is due (the
+	// same test as below), the quota doesn't stop it: the wanted level's own
+	// limit and the total car limit still do.
+	CWanted *pW = pPlayer->m_pPed->m_pWanted;
+	bool policeDue = pW->GetWantedLevel() > 1 && NumLawEnforcerCars < pW->m_MaximumLawEnforcerVehicles &&
+		pW->m_CurrentCops < pW->m_MaxCops && (
+			pW->GetWantedLevel() > 3 ||
+			pW->GetWantedLevel() > 2 && CTimer::GetTimeInMilliseconds() > LastTimeLawEnforcerCreated + 5000 ||
+			pW->GetWantedLevel() > 1 && CTimer::GetTimeInMilliseconds() > LastTimeLawEnforcerCreated + 8000);
+	if (!policeDue && (pspRefillCars >= 0 ? pspRefillCars : NumRandomCars) >= pPlayer->m_nTrafficMultiplier * CarDensityMultiplier * CIniFile::CarNumberMultiplier
+		* pspTune.carDensity * pspDynDensity)	// car_density, auto quality
 		return;
+#else
+	if (NumRandomCars >= pPlayer->m_nTrafficMultiplier * CarDensityMultiplier * CIniFile::CarNumberMultiplier)
+		return;
+#endif
 	if (NumFiretrucksOnDuty + NumAmbulancesOnDuty + NumParkedCars + NumMissionCars + NumLawEnforcerCars + NumRandomCars >= MaxNumberOfCarsInUse)
 		return;
 	CWanted* pWanted = pPlayer->m_pPed->m_pWanted;

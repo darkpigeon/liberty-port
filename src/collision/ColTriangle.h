@@ -55,6 +55,26 @@ struct CColTrianglePlane
 		qword[3] = dist;
 	}
 #endif
+#elif defined(PSP)
+	// 8 bytes, as on the PS2 (20 with floats): the cache of the models last
+	// collided with holds one per triangle (from the reVC PSP port).
+	// Normal * 16384, distance * 64; dir (the 2D projection for the tests)
+	// comes from the normal when asked.
+	int16 nx, ny, nz;
+	int16 d;
+
+	void Set(const CVector &va, const CVector &vb, const CVector &vc);
+	void Set(const CompressedVector *v, CColTriangle &tri) { Set(v[tri.a].Get(), v[tri.b].Get(), v[tri.c].Get()); }
+	void GetNormal(CVector &n) const { n.x = nx*(1.0f/16384.0f); n.y = ny*(1.0f/16384.0f); n.z = nz*(1.0f/16384.0f); }
+	float CalcPoint(const CVector &v) const { return (nx*v.x + ny*v.y + nz*v.z)*(1.0f/16384.0f) - d*(1.0f/64.0f); }
+	uint8 GetDir() const {
+		int ax = nx < 0 ? -nx : nx, ay = ny < 0 ? -ny : ny, az = nz < 0 ? -nz : nz;
+		if(ax > ay && ax > az)
+			return nx < 0 ? DIR_X_NEG : DIR_X_POS;
+		if(ay > az)
+			return ny < 0 ? DIR_Y_NEG : DIR_Y_POS;
+		return nz < 0 ? DIR_Z_NEG : DIR_Z_POS;
+	}
 #else
 	CVector normal;
 	float dist;
@@ -64,5 +84,6 @@ struct CColTrianglePlane
 	void Set(const CompressedVector *v, CColTriangle &tri) { Set(v[tri.a].Get(), v[tri.b].Get(), v[tri.c].Get()); }
 	void GetNormal(CVector &n) const { n = normal; }
 	float CalcPoint(const CVector &v) const { return DotProduct(normal, v) - dist; };
+	uint8 GetDir() const { return dir; }
 #endif
 };

@@ -44,13 +44,19 @@
 PSP_MODULE_INFO("re3", PSP_MODULE_USER, 1, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
 #ifdef PSP_LITE
-PSP_MAIN_THREAD_STACK_SIZE_KB(256);	// peak use is a few KB
+PSP_MAIN_THREAD_STACK_SIZE_KB(64);	// peak use is 7 KB (the STACK lines in the log)
 #else
 PSP_MAIN_THREAD_STACK_SIZE_KB(512);
 #endif
 // leave some memory outside the heap for thread stacks and the kernel
 #ifdef PSP_LITE
-PSP_HEAP_THRESHOLD_SIZE_KB(1024);
+// PSP-1000: 1 MB more heap than with 1024 here and a 256 KB stack (15,360
+// KB instead of 14,336). What stays outside: these 192 KB plus a 256 KB
+// piece the loader leaves above the main thread's stack, for the other
+// threads' stacks (about 100 KB) and the system's modules. The log's
+// "memory outside the heap" line shows what's left of it; a thread that
+// can't be created is logged.
+PSP_HEAP_THRESHOLD_SIZE_KB(192);
 #else
 PSP_HEAP_THRESHOLD_SIZE_KB(1536);
 #endif
@@ -68,6 +74,105 @@ RwUInt32 gGameState;
 
 static volatile bool exitRequested;
 
+// Started from an ISO or CSO (disc0:): the game data is on the disc, in
+// PSP_GAME/USRDIR, which can't be written. The files the game writes or that
+// players edit (psp_settings.txt, re3_log.txt, userfiles/ with the menu
+// settings and the save being loaded or written, autostart.txt) go to a save
+// folder of the game's own instead, PSP/SAVEDATA/RE3000001SYS next to its
+// save slots (pspsavedata.cpp, pspSysSaveFolder). From the Memory Stick
+// nothing changes: they stay next to EBOOT.PBP.
+bool pspOnDisc;
+static char pspUserDir[64];
+bool pspSysSaveFolder(char *out, int size);	// pspsavedata.cpp
+static bool pspPathsReady;
+
+static void
+pspSetupPaths(void)
+{
+	if(pspPathsReady)
+		return;
+	pspPathsReady = true;
+	char cwd[256];
+	if(getcwd(cwd, sizeof(cwd)) == nil)
+		return;
+	if(strncasecmp(cwd, "disc0:", 6) != 0 && strncasecmp(cwd, "umd0:", 5) != 0 && strncasecmp(cwd, "umd:", 4) != 0)
+		return;
+	pspOnDisc = true;
+	// (both: the C library keeps its own current directory, the kernel's is
+	// the one for sceIoOpen with a relative path)
+	chdir("disc0:/PSP_GAME/USRDIR");
+	sceIoChdir("disc0:/PSP_GAME/USRDIR");
+	if(pspSysSaveFolder(pspUserDir, sizeof(pspUserDir)))
+		return;
+	// (the savedata utility couldn't make it: a plain folder, which the XMB
+	// shows as broken data)
+	static const char *dirs[] = { "ms0:/PSP/SAVEDATA/RE3000001SYS", "ef0:/PSP/SAVEDATA/RE3000001SYS" };
+	strcpy(pspUserDir, "ms0:/PSP/SAVEDATA/RE3000001SYS/");
+	for(int i = 0; i < 2; i++){
+		sceIoMkdir(dirs[i], 0777);
+		SceIoStat st;
+		if(sceIoGetstat(dirs[i], &st) >= 0 && FIO_S_ISDIR(st.st_mode)){
+			snprintf(pspUserDir, sizeof(pspUserDir), "%s/", dirs[i]);
+			break;
+		}
+	}
+}
+
+// a file of the player's (settings, log, userfiles/...): its path
+const char*
+pspUserPath(const char *name)
+{
+	pspSetupPaths();
+	if(!pspOnDisc)
+		return name;
+	static char buf[4][160];
+	static int next;
+	char *b = buf[next++ & 3];
+	snprintf(b, sizeof(buf[0]), "%s%s", pspUserDir, name);
+	return b;
+}
+
+// The game's paths come in any case and with backslashes; the Memory Stick
+// doesn't mind, the disc's file system wants them as the converter wrote
+// them: upper case, with slashes. Only on the disc (a relative path is on
+// it too: the current directory is PSP_GAME/USRDIR, the player's files
+// have absolute paths).
+static const char*
+discPath(const char *path, char *buf, int size)
+{
+	if(!pspOnDisc || path == nil)
+		return path;
+	const char *colon = strchr(path, ':');
+	const char *rest = path;
+	if(colon){
+		int dev = colon - path;
+		if(!((dev == 5 && strncasecmp(path, "disc0", 5) == 0) || (dev == 4 && strncasecmp(path, "umd0", 4) == 0)))
+			return path;
+		rest = colon + 1;
+	}
+	int i = 0;
+	for(const char *p = path; p < rest && i < size-1; p++)
+		buf[i++] = *p;
+	for(const char *p = rest; *p && i < size-1; p++)
+		buf[i++] = *p == '\\' ? '/' : (*p >= 'a' && *p <= 'z') ? *p - 32 : *p;
+	buf[i] = '\0';
+	return buf;
+}
+extern "C" {
+SceUID __real_sceIoOpen(const char *file, int flags, SceMode mode);
+int __real_sceIoGetstat(const char *file, SceIoStat *stat);
+SceUID __real_sceIoDopen(const char *dirname);
+int __real_sceIoChdir(const char *path);
+SceUID __wrap_sceIoOpen(const char *file, int flags, SceMode mode)
+{ char b[256]; return __real_sceIoOpen(discPath(file, b, sizeof(b)), flags, mode); }
+int __wrap_sceIoGetstat(const char *file, SceIoStat *stat)
+{ char b[256]; return __real_sceIoGetstat(discPath(file, b, sizeof(b)), stat); }
+SceUID __wrap_sceIoDopen(const char *dirname)
+{ char b[256]; return __real_sceIoDopen(discPath(dirname, b, sizeof(b))); }
+int __wrap_sceIoChdir(const char *path)
+{ char b[256]; return __real_sceIoChdir(discPath(path, b, sizeof(b))); }
+}
+
 // Log file on the memory stick (re3_log.txt), only while testing
 #define LOG_FILE "re3_log.txt"
 static SceUID logFd = -1;
@@ -77,16 +182,58 @@ static int *pspLogLenPtr;
 static int pspLogBufSize;
 static void pspLogLocked(const char *str, char *logBuf, int logSize, int &logLen);
 
-// the log is only written while testing (an autostart.txt next to the EBOOT)
+// The log is only written while testing (an autostart.txt next to the
+// EBOOT), or with crash_log = 1 in psp_settings.txt: the log and the crash
+// catcher without the testing aids, for players to send in when the game
+// crashes. In that mode the log is written every frame and the file closed
+// after every write, so what's in it survives a crash or the power switch;
+// crash_log = 2 (and 1 where the crash catcher can't work, PPSSPP) writes
+// every line at once, so nothing at all is lost.
+int pspCrashLog;	// crash_log from the settings (read before they're loaded: crashLogSetting)
+static bool pspLogEveryLine;
+static bool pspLogBatch;	// the stats every 60 frames: one write for all of them, not one a line
+static bool pspLogStarted;	// the file was emptied at the start of this run
+static int crashLogSetting(void);
 static bool
 pspLogOn(void)
 {
 	static int on = -1;
 	if(on < 0){
 		struct stat st;
-		on = stat("autostart.txt", &st) == 0;
+		pspCrashLog = crashLogSetting();
+		pspLogEveryLine = pspCrashLog >= 2;
+		on = stat(pspUserPath("autostart.txt"), &st) == 0 || pspCrashLog;
 	}
 	return on;
+}
+
+static const char*
+logPath(void)
+{
+	static char path[64];
+	if(path[0] == '\0')
+		snprintf(path, sizeof(path), "%s", pspUserPath(LOG_FILE));
+	return path;
+}
+
+static SceUID
+openLog(void)
+{
+	SceUID fd = sceIoOpen(logPath(), PSP_O_WRONLY | PSP_O_CREAT | (pspLogStarted ? PSP_O_APPEND : PSP_O_TRUNC), 0777);
+	if(fd >= 0)
+		pspLogStarted = true;
+	return fd;
+}
+
+// crash_log: close after every write, the file's size is only on the
+// Memory Stick once it's closed
+static void
+logWritten(void)
+{
+	if(pspCrashLog && logFd >= 0){
+		sceIoClose(logFd);
+		logFd = -1;
+	}
 }
 
 void
@@ -117,10 +264,11 @@ pspLogLocked(const char *str, char *logBuf, int logSize, int &logLen)
 	if(str == nil){
 		if(logLen > 0){
 			if(logFd < 0)
-				logFd = sceIoOpen(LOG_FILE, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+				logFd = openLog();
 			if(logFd >= 0)
 				sceIoWrite(logFd, logBuf, logLen);
 			logLen = 0;
+			logWritten();
 		}
 		return;
 	}
@@ -129,13 +277,16 @@ pspLogLocked(const char *str, char *logBuf, int logSize, int &logLen)
 		pspLogLocked(nil, logBuf, logSize, logLen);
 	if(n > logSize){
 		if(logFd < 0)
-			logFd = sceIoOpen(LOG_FILE, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+			logFd = openLog();
 		if(logFd >= 0)
 			sceIoWrite(logFd, str, n);
+		logWritten();
 		return;
 	}
 	memcpy(logBuf + logLen, str, n);
 	logLen += n;
+	if(pspLogEveryLine && !pspLogBatch)
+		pspLogLocked(nil, logBuf, logSize, logLen);
 }
 
 void
@@ -164,15 +315,30 @@ pspLogWriteNow(const char *str)
 	if(!pspLogOn())
 		return;
 	if(logFd < 0)
-		logFd = sceIoOpen(LOG_FILE, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_APPEND, 0777);
+		logFd = openLog();
 	if(logFd >= 0)
 		sceIoWrite(logFd, str, strlen(str));
+	logWritten();
 }
 
 static int pspHeapLimitKB;
+static float pspReflectionDistance = 45.0f;
+static bool gotReflectionDistance;	// car_reflections_distance: the cars' shine is gone this far away (fades from 55% of it)
+int pspChaseSounds = 0;	// chase_sounds: lighter sounds while a siren is near (AudioLogic.cpp)
+static bool gotChaseSounds;
+int pspChaseSoundLimit = 12;	// chase_sound_limit: most sounds at once at wanted level 2+ (0: no limit)
+static bool gotChaseSoundLimit;
+int pspDeadBodyLimit = 12;	// dead_body_limit: most dead characters lying around (Population.cpp; 0: no limit)
+static bool gotDeadBodyLimit;
 static int pspVectorUnit = 1;
 static int autoLoadSlot;
 int pspAudioLog;	// testing aid: autostart.txt "audiolog"
+static int pspTestHoldR;
+static int pspTestHoldRight;
+static int pspTestHoldX;
+int pspTestPlayerDrives;
+static int pspTestOrbit;
+static int pspTestResume;
 static int pspTestCpuMhz;	// testing aid: autostart.txt "load N"	// testing aid: vector_unit=0 in psp_settings.txt
 // Performance settings, see psptune.h
 #include "psptune.h"
@@ -192,7 +358,7 @@ static const PspTune pspTuneDefaults = {
 	0,	// carReflections
 	0.0f,	// groundFix: the split polygons cost memory the PSP-1000 doesn't have
 	1,	// audio
-	0,	// music
+	1,	// music
 	512,	// sfxCacheKB
 	1.25f,	// nearClip
 	6,	// roadDepthBias
@@ -205,6 +371,9 @@ static const PspTune pspTuneDefaults = {
 	1,	// fpsCounter
 	2,	// colourFilter
 	1,	// motionBlur
+	1,	// sfxAdpcm: 4-bit sound, ~1 MB less memory with the speech slots
+	0,	// ramCounter
+	500,	// musicBufferMs: 3 streams x 32 KB
 };
 #else
 static const PspTune pspTuneDefaults = {
@@ -233,6 +402,9 @@ static const PspTune pspTuneDefaults = {
 	1,	// fpsCounter
 	2,	// colourFilter
 	1,	// motionBlur
+	0,	// sfxAdpcm: 16-bit sound, there's memory for it
+	0,	// ramCounter
+	1000,	// musicBufferMs
 };
 #endif
 PspTune pspTune = pspTuneDefaults;
@@ -246,19 +418,38 @@ int pspFpsShown;
 
 // streamed models get what's left after audio
 static int pspHeapTotalKB;
+#ifdef PSP_LITE
+// The PSP-1000's fixed game data (pools, the map's collision, paths,
+// animations, the textures that stay loaded...) used to be a constant
+// 7200 KB, measured in game before the compressed animations and collision.
+// Now the game measures it while loading (pspMeasureFixedData): heap in
+// use before the initial streaming, minus what's streamed by then and the
+// sound effects in the cache, plus what the animation files take (nothing
+// is streamed while they load), plus an allowance for what playing
+// allocates outside streaming (people, cars, missions). Smaller data then
+// gives the streaming more room by itself.
+#define FIXED_DATA_ESTIMATE_KB 7200	// the old constant: until the measurement, or when it fails
+#define GAMEPLAY_ALLOWANCE_KB 1024
+static int pspFixedDataKB;	// measured, with the allowance and the memory guard's reserve (0: not yet)
+static int pspFixedDataOverrideKB;	// testing aid: fixed_data_kb in psp_settings.txt (7200 = the old budget)
+int pspBudgetEpoch;	// changes when the budget is measured again (the memory guard's full budget)
+#endif
 int
 pspStreamingBudget(void)
 {
 #ifdef PSP_LITE
-	// what's left after the fixed game data (about 7.2 MB in game), the free
-	// memory the memory guard keeps, its reserve and the sound effects cache
-	int budget = (pspHeapTotalKB - 7200 - 1536 - 512) * 1024;
+	// what's left after the fixed game data, the free memory the memory
+	// guard keeps, its reserve (512 KB, in the measured value: it's in the
+	// heap) and the sound effects cache
+	int fixedKB = pspFixedDataOverrideKB > 0 ? pspFixedDataOverrideKB + 512 :
+		pspFixedDataKB > 0 ? pspFixedDataKB : FIXED_DATA_ESTIMATE_KB + 512;
+	int budget = (pspHeapTotalKB - fixedKB - 1536) * 1024;
 	if(pspTune.audio)
-		budget -= pspTune.sfxCacheKB * 1024;
+		budget -= pspSfxCacheMemKB() * 1024;
 #else
 	int budget = PSP_STREAMING_MEMORY;
 	if(pspTune.audio)
-		budget -= (pspTune.sfxCacheKB + 1536) * 1024;
+		budget -= (pspSfxCacheMemKB() + 1536) * 1024;
 	// the split ground polygons live outside the streaming budget
 	if(pspTune.groundFix > 0.0f)
 		budget -= 2*1024*1024;
@@ -286,11 +477,19 @@ static const char *tuneHelp =
 	"# detail_water: 0 simple water, 1 wavy water near the camera\n"
 	"# show_fps: 1 writes fps and timings to the log (while testing)\n"
 	"# car_reflections: 1 shiny environment reflections on cars, 0 off\n"
+	"# car_reflections_distance: metres from the camera where the shine is gone (it fades\n"
+	"#   out from 55% of it; far away it's a few pixels and costs a whole extra draw)\n"
 	"# ground_fix: 0 (best). The holes in the ground are fixed by clipping on the CPU;\n"
 	"#   a size in metres also splits big ground polygons (costs memory, not needed)\n"
 	"# audio: 1 sound on, 0 off (needs the AUDIO folder of the game)\n"
 	"# music: 1 radio, cutscene and mission speech, 0 sound effects only\n"
 	"# sfx_cache_kb: memory for sound effects (1024 - 8192)\n"
+	"# sfx_adpcm: 1 = keep sound effects and speech as 4-bit ADPCM: a quarter of the\n"
+	"#   memory (sfx_cache_kb then holds as much, in about a quarter), a little hiss\n"
+	"# ram_counter: 1 = memory in use at the top left of the screen (RAM: the heap,\n"
+	"#   streaming: the streamed models and their budget), in KB\n"
+	"# music_buffer_ms: music and speech decoded ahead, per stream (500 - 3000); more\n"
+	"#   rides over slower memory stick reads, costs 64 KB a second at 16 kHz x 3 streams\n"
 	"# near_clip: camera near plane in metres (0.9 - 2.0), higher = less flickering\n"
 	"#   of distant roads and buildings, but walls close to the camera get cut\n"
 	"# road_bias / decal_bias: pull roads and ground decals (markings, shadows) in front of\n"
@@ -305,7 +504,41 @@ static const char *tuneHelp =
 	"# fast_hud: 1 = the HUD is redrawn every other frame (saves 2-3 ms per frame), 0 = every frame\n"
 	"# colour_filter: the time-of-day colour grading: 2 = LCS-like (PS2 brightness,\n"
 	"#   default), 3 = exactly the PS2 version's filter (stronger tint), 1 = PC, 0 = off\n"
-	"# motion_blur: 1 = trails when driving fast, like LCS (default), 2 = stronger, 0 = off\n";
+	"# motion_blur: 1 = trails when driving fast, like LCS (default), 2 = stronger, 0 = off\n"
+	"# malibu_crowd: 1 = every dancer in the Malibu is drawn (as in the PC game), 0 = every\n"
+	"#   second one hidden outside missions (faster in the club)\n"
+	"# chase_sounds: 1 = lighter sounds while a police or emergency siren is near (less\n"
+	"#   for the CPU and memory stick): only the nearest siren, no other traffic's engines,\n"
+	"#   footsteps, people's voices (but the 3 nearest cops') or background loops; your\n"
+	"#   vehicle, police vehicles, the police radio, gunfire, crashes, explosions, mission\n"
+	"#   speech and music stay. 0 = every sound as usual (the default: it didn't make chases faster)\n"
+	"# chase_sound_limit: at wanted level 2 and up, at most this many sounds at once (4-27):\n"
+	"#   the most important and loudest, as when all of the game's channels are taken.\n"
+	"#   Mixing 15-22 sounds took up to 11 ms a frame in chases. 0 = no limit (27)\n"
+	"# dead_body_limit: at most this many dead characters lying around outside (12):\n"
+	"#   past it, random characters' bodies fade out (off screen first, then the oldest).\n"
+	"#   The scripts' characters (shop clerks, dancers) count but are left to the\n"
+	"#   scripts. 0 = no limit\n"
+	"# crash_log: 1 = write re3_log.txt, and re3_crash.txt when the game crashes on a PSP,\n"
+	"#   to send in with a crash report (a little slower); 2 = also every line at once; 0 = off\n";
+
+// crash_log from the settings file, read on its own: the log starts before
+// the settings are loaded (pspLoadTune)
+static int
+crashLogSetting(void)
+{
+	FILE *f = fopen(pspUserPath(SETTINGS_FILE), "r");
+	if(f == nil)
+		return 0;
+	char line[128], key[64];
+	float val;
+	int v = 0;
+	while(fgets(line, sizeof(line), f))
+		if(line[0] != '#' && sscanf(line, " %63[^= ] = %f", key, &val) == 2 && strcmp(key, "crash_log") == 0)
+			v = (int)val;
+	fclose(f);
+	return v < 0 ? 0 : v > 2 ? 2 : v;
+}
 
 unsigned int
 pspTimeUs(void)
@@ -316,7 +549,7 @@ pspTimeUs(void)
 void
 pspLoadTune(void)
 {
-	const char *readName = SETTINGS_FILE;
+	const char *readName = pspUserPath(SETTINGS_FILE);
 	bool oldName = false;
 	FILE *f = fopen(readName, "r");
 	int found = 0;	// number of known keys in the file
@@ -339,13 +572,27 @@ pspLoadTune(void)
 			else if(strcmp(key, "heap_limit_kb") == 0){ pspHeapLimitKB = (int)val; found--; }	// testing aid
 			else if(strcmp(key, "vector_unit") == 0){ pspVectorUnit = (int)val; found--; }	// testing aid
 			else if(strcmp(key, "cpu_mhz") == 0){ pspTestCpuMhz = (int)val; found--; }	// testing aid (slower PSP)
+			else if(strcmp(key, "batch_disc_order") == 0){ pspTune.batchDiscOrder = (int)val; found--; }	// testing aid: batch loads the old way
 			else if(strcmp(key, "cpu_clip") == 0){ rw::psp::clipEnabled = (int)val; found--; }	// testing aid
 			else if(strcmp(key, "bake") == 0){ rw::psp::bakeEnabled = (int)val; found--; }	// testing aid: recorded building commands
+			else if(strcmp(key, "compact_vertices") == 0){ rw::psp::compactVertices = (int)val; found--; }	// testing aid: 16 bit world vertices
+#ifdef PSP_LITE
+			else if(strcmp(key, "fixed_data_kb") == 0){ pspFixedDataOverrideKB = (int)val; found--; }	// testing aid: fixed game data instead of the measured one
+#endif
 			else if(strcmp(key, "car_reflections") == 0) pspTune.carReflections = (int)val;
+			else if(strcmp(key, "car_reflections_distance") == 0){ pspReflectionDistance = Clamp(val, 5.0f, 300.0f); gotReflectionDistance = true; found--; }
+			else if(strcmp(key, "chase_sounds") == 0){ pspChaseSounds = (int)val != 0; gotChaseSounds = true; found--; }
+			else if(strcmp(key, "dead_body_limit") == 0){ pspDeadBodyLimit = (int)val < 0 ? 0 : (int)val; gotDeadBodyLimit = true; found--; }
+			else if(strcmp(key, "chase_sound_limit") == 0){ pspChaseSoundLimit = (int)val <= 0 ? 0 : Clamp((int)val, 4, 27); gotChaseSoundLimit = true; found--; }
+			else if(strcmp(key, "crash_log") == 0) ;	// (read at the start: crashLogSetting)
 			else if(strcmp(key, "audio") == 0) pspTune.audio = (int)val;
 			else if(strcmp(key, "near_clip") == 0) pspTune.nearClip = Clamp(val, 0.5f, 3.0f);
 			else if(strcmp(key, "music") == 0) pspTune.music = (int)val;
 			else if(strcmp(key, "sfx_cache_kb") == 0) pspTune.sfxCacheKB = Clamp((int)val, 512, 16384);
+			else if(strcmp(key, "sfx_adpcm") == 0) pspTune.sfxAdpcm = (int)val != 0;
+			else if(strcmp(key, "ram_counter") == 0) pspTune.ramCounter = (int)val != 0;
+			else if(strcmp(key, "music_buffer_ms") == 0) pspTune.musicBufferMs = Clamp((int)val, 500, 3000);
+			else if(strcmp(key, "malibu_crowd") == 0) pspTune.malibuThin = (int)val == 0;
 			else if(strcmp(key, "ground_fix") == 0) pspTune.groundFix = val <= 0.0f ? 0.0f : Clamp(val, 1.0f, 50.0f);
 			else if(strcmp(key, "road_bias") == 0) pspTune.roadDepthBias = Clamp((int)val, 0, 32);
 			else if(strcmp(key, "decal_bias") == 0) pspTune.decalDepthBias = Clamp((int)val, 0, 32);
@@ -405,14 +652,14 @@ pspLoadTune(void)
 	// version (longer distance, more people, ground fix, music) runs it out of
 	// memory in the first cutscene. Keep everything within what fits.
 	#define LITE_MAX(field, max) if(pspTune.field > (max)){ pspTune.field = (max); limited = true; }
-	LITE_MAX(drawDistance, 150.0f);
+	LITE_MAX(drawDistance, 250.0f);	// (150 until Dec 2026: 250 to test, auto quality pulls it in when frames get slow)
 	LITE_MAX(minDrawDistance, 100.0f);
 	LITE_MAX(lodScale, 0.5f);
 	LITE_MAX(pedDensity, 0.35f);
 	LITE_MAX(carDensity, 0.35f);
 	LITE_MAX(groundFix, 0.0f);
 	LITE_MAX(sfxCacheKB, 768);
-	LITE_MAX(music, 0);
+	LITE_MAX(music, 1);
 	LITE_MAX(shadows, 1);
 	LITE_MAX(particles, 0);
 	LITE_MAX(detailWater, 0);
@@ -422,38 +669,46 @@ pspLoadTune(void)
 #endif
 	// new file, or settings added by a newer version missing: (re)write it
 	// with the current values so every setting is listed
-	if(found < 24 || version < SETTINGS_VERSION || limited || oldName){	// (limited: the file shows what's used)
-		f = fopen(SETTINGS_FILE, "w");
+	if(found < 29 || version < SETTINGS_VERSION || limited || oldName || !gotReflectionDistance || !gotChaseSounds || !gotChaseSoundLimit || !gotDeadBodyLimit){	// (a file from before car_reflections_distance: written again with it)	// (limited: the file shows what's used)
+		f = fopen(pspUserPath(SETTINGS_FILE), "w");
 		if(f){
 			fputs(tuneHelp, f);
 			fprintf(f, "draw_distance=%d\nlod_scale=%.2f\nped_density=%.2f\ncar_density=%.2f\n"
 				"shadows=%d\nparticles=%d\ndetail_water=%d\nshow_fps=%d\ncar_reflections=%d\nground_fix=%.1f\n"
 				"audio=%d\nmusic=%d\nsfx_cache_kb=%d\nnear_clip=%.2f\nroad_bias=%d\ndecal_bias=%d\naudio_rate=%d\n"
-				"auto_quality=%d\nmin_draw_distance=%d\nfps_target=%d\nfast_hud=%d\ncolour_filter=%d\nmotion_blur=%d\nsettings_version=%d\n",
+				"auto_quality=%d\nmin_draw_distance=%d\nfps_target=%d\nfast_hud=%d\ncolour_filter=%d\nmotion_blur=%d\ncrash_log=%d\nsfx_adpcm=%d\nram_counter=%d\nmusic_buffer_ms=%d\nmalibu_crowd=%d\nsettings_version=%d\n",
 				(int)pspTune.drawDistance, pspTune.lodScale, pspTune.pedDensity, pspTune.carDensity,
 				pspTune.shadows, pspTune.particles, pspTune.detailWater, pspTune.showFps,
 				pspTune.carReflections, pspTune.groundFix,
 				pspTune.audio, pspTune.music, pspTune.sfxCacheKB, pspTune.nearClip,
 				pspTune.roadDepthBias, pspTune.decalDepthBias, pspTune.audioRate,
 				pspTune.autoQuality, (int)pspTune.minDrawDistance, pspTune.fpsTarget, pspTune.halfRateHud,
-				pspTune.colourFilter, pspTune.motionBlur, SETTINGS_VERSION);
+				pspTune.colourFilter, pspTune.motionBlur, pspCrashLog, pspTune.sfxAdpcm, pspTune.ramCounter, pspTune.musicBufferMs, pspTune.malibuThin ? 0 : 1, SETTINGS_VERSION);
 			if(pspHeapLimitKB)
 				fprintf(f, "heap_limit_kb=%d\n", pspHeapLimitKB);
 			if(!pspVectorUnit)
 				fprintf(f, "vector_unit=0\n");
+			if(pspTune.batchDiscOrder)
+				fprintf(f, "batch_disc_order=1\n");
+			fprintf(f, "car_reflections_distance=%d\n", (int)pspReflectionDistance);
+			fprintf(f, "chase_sounds=%d\n", pspChaseSounds);
+			fprintf(f, "chase_sound_limit=%d\n", pspChaseSoundLimit);
+			fprintf(f, "dead_body_limit=%d\n", pspDeadBodyLimit);
 			fclose(f);
 		}
 	}
-	char b[256];
-	snprintf(b, sizeof(b), "settings: draw_distance %d lod_scale %.2f peds %.2f cars %.2f shadows %d particles %d water %d reflections %d ground_fix %.1f audio %d music %d near %.2f bias %d/%d\n",
+	char b[320];
+	snprintf(b, sizeof(b), "settings: draw_distance %d lod_scale %.2f peds %.2f cars %.2f shadows %d particles %d water %d reflections %d ground_fix %.1f audio %d music %d near %.2f bias %d/%d chase_sounds %d limit %d bodies %d\n",
 		(int)pspTune.drawDistance, pspTune.lodScale, pspTune.pedDensity, pspTune.carDensity,
 		pspTune.shadows, pspTune.particles, pspTune.detailWater, pspTune.carReflections, pspTune.groundFix,
-		pspTune.audio, pspTune.music, pspTune.nearClip, pspTune.roadDepthBias, pspTune.decalDepthBias);
+		pspTune.audio, pspTune.music, pspTune.nearClip, pspTune.roadDepthBias, pspTune.decalDepthBias, pspChaseSounds, pspChaseSoundLimit, pspDeadBodyLimit);
 	pspLog(b);
 	extern int pspApplyHeapLimit(int);
 	pspApplyHeapLimit(pspHeapLimitKB);
 	gPspDefaultNear = pspTune.nearClip;
 	rw::psp::envMapEnabled = pspTune.carReflections;
+	rw::psp::envMapFadeEnd = pspReflectionDistance;
+	rw::psp::envMapFadeStart = pspReflectionDistance*0.55f;
 	if(pspVectorUnit){
 		int bad = rw::matrixVfpuSelfTest();
 		char b2[96];
@@ -557,7 +812,7 @@ void _psCreateFolder(const char *path)
 const char *_psGetUserFilesFolder()
 {
 	static char szUserFiles[256];
-	strcpy(szUserFiles, "userfiles");
+	snprintf(szUserFiles, sizeof(szUserFiles), "%s", pspUserPath("userfiles"));
 	_psCreateFolder(szUserFiles);
 	return szUserFiles;
 }
@@ -578,6 +833,7 @@ psCameraBeginUpdate(RwCamera *camera)
 #include "WeaponInfo.h"
 #include "Wanted.h"
 #include "CutsceneMgr.h"
+#include "TxdStore.h"
 #include "World.h"
 #include "Camera.h"
 #include "PlayerPed.h"
@@ -598,9 +854,82 @@ psCameraBeginUpdate(RwCamera *camera)
 #include "Skidmarks.h"
 #include "Particle.h"
 #include "CarCtrl.h"
+#include "IniFile.h"
 #include "Hud.h"
 #include "Restart.h"
 #include "Stats.h"
+
+
+// The textures the game keeps loaded the whole time (fonts, HUD, particles,
+// the generic ones) go into the free VRAM past the frame buffers (librw,
+// rasterToVram): their main memory goes back to streaming. What doesn't
+// fit stays in main memory.
+int pspFreeHeapKB(void);
+static RwTexture*
+pspVramTexCB(RwTexture *tex, void *data)
+{
+	int32 *acc = (int32*)data;
+	if(tex && tex->raster){
+		int32 n = rw::psp::rasterToVram(tex->raster);
+		if(n){ acc[0]++; acc[1] += n; }
+		else acc[2]++;
+	}
+	return tex;
+}
+
+void
+pspTxdToVram(int slot, const char *what)
+{
+	if(slot < 0)
+		return;
+	TxdDef *def = CTxdStore::GetSlot(slot);
+	if(def == nil || def->texDict == nil)
+		return;
+	int32 acc[3] = { 0, 0, 0 };
+	int freeBefore = pspFreeHeapKB();
+	RwTexDictionaryForAllTextures(def->texDict, pspVramTexCB, acc);
+	char b[220];
+	snprintf(b, sizeof(b), "VRAM: %s textures moved %d (%d KB), stayed in main memory %d; VRAM textures %u KB, %u KB of VRAM free; heap free %d -> %d KB\n",
+		what, (int)acc[0], (int)(acc[1]/1024), (int)acc[2], (unsigned)(rw::psp::vramTexUsed/1024), (unsigned)(rw::psp::vramTexFree/1024),
+		freeBefore, pspFreeHeapKB());
+	pspLog(b);
+}
+
+// draw distance in use now: cutscenes have their own (psptune.h)
+int pspFreeHeapKB(void);
+PspCutsceneDraw pspCutsceneDraw;
+
+float
+pspDrawDistanceNow(void)
+{
+	return pspCutsceneDraw.on ? PSP_CUTSCENE_DRAW_DISTANCE : pspDynDrawDistance;
+}
+
+void
+pspCutsceneDrawDistance(bool on)
+{
+	if(on && !pspCutsceneDraw.on)
+		debug("cutscene: %s started, draw distance %d m until it's cleared, %d KB free\n",
+			CCutsceneMgr::GetCutsceneName(), (int)PSP_CUTSCENE_DRAW_DISTANCE, pspFreeHeapKB());
+	else if(!on && pspCutsceneDraw.on)
+		debug("cutscene: %s cleared, draw distance back to %d m, %d KB free\n",
+			CCutsceneMgr::GetCutsceneName(), (int)pspDynDrawDistance, pspFreeHeapKB());
+	pspCutsceneDraw.on = on;
+}
+
+// CLEAR_CUTSCENE (CCutsceneMgr::DeleteCutsceneData, also on a restart). The
+// original game tidied memory up here (CGame::DrasticTidyUpMemory: textures,
+// animations and models moved together, the gaps joined); with malloc that's
+// an empty function. If the cutscene used the emergency reserve, it's taken
+// back at the end of the frame (memoryMaintenance): by then the script has
+// let go of the cutscene's characters and objects (unload_special_character
+// follows clear_cutscene) and the streets haven't streamed back in yet.
+void
+pspCutsceneCleared(void)
+{
+	pspStartAfterRelease(CCutsceneMgr::GetCutsceneName(), true);
+	pspRefillStreets(CCutsceneMgr::GetCutsceneName());
+}
 
 //
 // Memory guard. All mallocs go through these wrappers (linker --wrap).
@@ -617,15 +946,31 @@ void *__real_memalign(size_t align, size_t size);
 
 static void *emergencyReserve;
 static volatile int memFailures;
+int pspMemFailureCount(void) { return memFailures; }
+PspPedDraws pspPedDraws;	// characters drawn (the WHERE line)
 static int batches;	// model batches unloaded for failed allocations this frame
 #ifdef PSP_LITE
 #define RESERVE_SIZE (512*1024)
 #define MIN_FREE_KB (1536)
+// the free-memory check unloads only below this, then up to MIN_FREE_KB: in
+// the Malibu (37 people) free memory sat at 1.2-1.5 MB with nothing failing,
+// and unloading three times a second made the club's models pop in and out
+#define MIN_FREE_TRIGGER_KB (1024)
+// inside interiors (small, nothing driving in): the Malibu with all 37
+// dancers drawn sat at 0.82-1.04 MB free and the 1 MB check unloaded models
+// every 10 frames again
+#define MIN_FREE_TRIGGER_INTERIOR_KB (860)
 
 #else
 #define RESERVE_SIZE (1024*1024)
 #define MIN_FREE_KB (3*1024)
+#define MIN_FREE_TRIGGER_KB MIN_FREE_KB
+#define MIN_FREE_TRIGGER_INTERIOR_KB MIN_FREE_KB
 #endif
+// the reserve is taken back (after it was used) only with this much free
+// besides it: taken back while memory is short, the next big allocation
+// fails and uses it straight away again
+#define RESERVE_MARGIN_KB (1024)
 
 static void
 memLog(const char *what, size_t size)
@@ -638,6 +983,48 @@ memLog(const char *what, size_t size)
 
 // called when an allocation failed; returns whether it's worth retrying
 static SceUID pspMainThread = -1;
+extern volatile int pspConvertingModel, pspLastRemovedModel;	// Streaming.cpp
+extern volatile int pspLastLap;
+int pspLargestFreeKB(int capKB);
+int pspFreeHeapKB(void);
+void pspStreamName(int id, char *b, int n);
+static void *memFailedCaller;	// (who asked: for crash2line.sh)
+// (one struct: separate small statics overflowed the 64 KB small-data area)
+static struct {
+	bool streetsLetGo;	// the memory guard's last step was taken this frame
+	uint32 lastCharClean;	// pspMakeRoomForCutsceneCharacter
+	uint32 lastInstLetGo;	// memoryMaintenance, a model's first draw starved
+	uint32 lastStarveLog, loggedFailures;	// models still put off (quiet tries)
+	uint32 prepUntil;	// cutscene models made ready to draw as they load until then
+	// after CLEAR_CUTSCENE or SET_AREA_VISIBLE (pspStartAfterRelease, for
+	// 5 s): the models the script lets go of are unloaded, and the emergency
+	// reserve taken back if it was used (memoryMaintenance)
+	uint32 clearUntil;
+	char why[24];		// for the log: the cutscene's name, "area N", "respawn"
+	bool unloadForReserve;	// may unload unused models to take the reserve back (cutscenes)
+	bool reserveMissing;	// the reserve was used at some point in the window
+	int unloadedReleased;	// models the script let go of, unloaded
+	int unloadedForReserve;	// unused models unloaded for the reserve
+	int numReleased;
+	int16 released[64];	// mark_model_as_no_longer_needed / unload_special_character since
+} memState;
+
+// The buildings and dummies of the whole map give their models back (the
+// game streams in again what's in view), then the unused models go: the one
+// way to get big pieces of memory when the heap is cut up into small gaps.
+static void
+pspLetStreetsGo(void)
+{
+	for(int x = 0; x < NUMSECTORS_X; x++)
+		for(int y = 0; y < NUMSECTORS_Y; y++){
+			CSector *sect = CWorld::GetSector(x, y);
+			CStreaming::DeleteRwObjectsInSectorList(sect->m_lists[ENTITYLIST_BUILDINGS]);
+			CStreaming::DeleteRwObjectsInSectorList(sect->m_lists[ENTITYLIST_BUILDINGS_OVERLAP]);
+			CStreaming::DeleteRwObjectsInSectorList(sect->m_lists[ENTITYLIST_DUMMIES]);
+			CStreaming::DeleteRwObjectsInSectorList(sect->m_lists[ENTITYLIST_DUMMIES_OVERLAP]);
+		}
+}
+
 static bool
 memFailed(size_t size, int attempt)
 {
@@ -658,17 +1045,62 @@ memFailed(size_t size, int attempt)
 	static bool inRelease;
 	if(pspMainThread >= 0 && sceKernelGetThreadId() == pspMainThread && !inRelease && batches < 12){
 		inRelease = true;
+		// (the names of what goes, and what was loading: the line is
+		// written before anything is unloaded, in case that goes wrong)
+		char loading[40];
+		pspStreamName(pspConvertingModel, loading, sizeof(loading));
+		char b[320];
+		snprintf(b, sizeof(b), "memory: %u bytes failed (asked at %08x, loading %s, part %d, largest free %d KB), unloading:",
+			(unsigned)size, (unsigned)(uintptr)memFailedCaller, loading, pspLastLap, pspLargestFreeKB(1024));
+		pspLog(b);
+		pspLogFlush();
 		int n = 0;
-		while(n < 24 && CStreaming::RemoveLeastUsedModel())
+		int len = 0;
+		b[0] = '\0';
+		for(;;){
+			pspLastRemovedModel = -1;
+			if(n >= 24 || !CStreaming::RemoveModelForMemory())	// (LODs first)
+				break;
 			n++;
+			if(len < (int)sizeof(b) - 48){
+				char name[40];
+				pspStreamName(pspLastRemovedModel, name, sizeof(name));
+				len += snprintf(b + len, sizeof(b) - len, " %s", name);
+			}
+		}
 		inRelease = false;
+		snprintf(b + len, sizeof(b) - len, " (%d), trying again\n", n);
+		pspLog(n > 0 ? b : " nothing\n");
+		pspLogFlush();
 		if(n > 0){
 			batches++;
-			char b[96];
-			snprintf(b, sizeof(b), "memory: %u bytes failed, unloaded %d models, trying again\n", (unsigned)size, n);
-			pspLog(b);
 			return true;
 		}
+	}
+	// Nothing unused left, and the free memory is in pieces too small (a
+	// mission loading its cutscene characters before the cutscene's own
+	// clean-up: OUT OF MEMORY on CSmerc2.txd in The Party). While a model
+	// is being loaded (not while drawing), let the streets go as a cutscene
+	// does, once a frame, before the reserve.
+	if(pspMainThread >= 0 && sceKernelGetThreadId() == pspMainThread && !inRelease && !memState.streetsLetGo &&
+	   pspConvertingModel >= 0){
+		memState.streetsLetGo = true;
+		inRelease = true;
+		int freeKB = pspFreeHeapKB(), largest = pspLargestFreeKB(1024);
+		pspLetStreetsGo();
+		int n = 0;
+		while(n < 256 && CStreaming::RemoveModelForMemory())
+			n++;
+		inRelease = false;
+		batches = 0;
+		char b[192];
+		char loading[40];
+		pspStreamName(pspConvertingModel, loading, sizeof(loading));
+		snprintf(b, sizeof(b), "memory: nothing unused left for %s: the streets let go, %d models unloaded, %d KB free (largest %d KB) -> %d KB free (largest %d KB)\n",
+			loading, n, freeKB, largest, pspFreeHeapKB(), pspLargestFreeKB(1024));
+		pspLog(b);
+		pspLogFlush();
+		return true;
 	}
 	batches = 0;
 	if(emergencyReserve){
@@ -682,14 +1114,52 @@ memFailed(size_t size, int attempt)
 }
 
 volatile int pspAllocDepth;	// > 0: some thread is inside the allocator (freeze watchdog)
+
+// An allocation that may simply fail: no waiting, no unloading of models,
+// no emergency reserve. For the sound thread's effect samples: when the
+// heap is tight a sample that doesn't fit is skipped (the game asks for it
+// again the next time it plays). Through malloc, a failed sample took the
+// emergency reserve and the memory guard then unloaded models to get it
+// back, on top of what streaming needed (models popping in and out on the
+// PSP-1000 with sound on).
+void*
+pspTryMalloc(size_t size)
+{
+	pspAllocDepth++;
+	void *p = __real_malloc(size);
+	pspAllocDepth--;
+	return p;
+}
+
+// after the memory guard had to step in: did it work?
+static void
+memRetried(size_t size, int tries, void *p)
+{
+	if(tries == 0 || sceKernelGetThreadId() != pspMainThread)
+		return;
+	char b[96];
+	snprintf(b, sizeof(b), p ? "memory: %u bytes found after %d tries\n" : "memory: %u bytes still not found after %d tries\n",
+		(unsigned)size, tries);
+	pspLog(b);
+	pspLogFlush();
+}
+
 extern "C" void*
 __wrap_malloc(size_t size)
 {
 	pspAllocDepth++;
 	void *p = __real_malloc(size);
 	pspAllocDepth--;
-	for(int k = 0; p == nil && size && k < 16 && memFailed(size, k); k++)
+	if(p)
+		return p;
+	// (a model's first-draw GE copy, retried each frame: may fail quietly)
+	if(rw::psp::instanceStarve.mallocQuiet > 0)
+		return nil;
+	memFailedCaller = __builtin_return_address(0);
+	int k;
+	for(k = 0; p == nil && size && k < 16 && memFailed(size, k); k++)
 		p = __real_malloc(size);
+	memRetried(size, k, p);
 	return p;
 }
 
@@ -697,8 +1167,13 @@ extern "C" void*
 __wrap_calloc(size_t n, size_t size)
 {
 	void *p = __real_calloc(n, size);
-	for(int k = 0; p == nil && n*size && k < 16 && memFailed(n*size, k); k++)
+	if(p)
+		return p;
+	memFailedCaller = __builtin_return_address(0);
+	int k;
+	for(k = 0; p == nil && n*size && k < 16 && memFailed(n*size, k); k++)
 		p = __real_calloc(n, size);
+	memRetried(n*size, k, p);
 	return p;
 }
 
@@ -706,8 +1181,13 @@ extern "C" void*
 __wrap_realloc(void *ptr, size_t size)
 {
 	void *p = __real_realloc(ptr, size);
-	for(int k = 0; p == nil && size && k < 16 && memFailed(size, k); k++)
+	if(p || size == 0)
+		return p;
+	memFailedCaller = __builtin_return_address(0);
+	int k;
+	for(k = 0; p == nil && size && k < 16 && memFailed(size, k); k++)
 		p = __real_realloc(ptr, size);
+	memRetried(size, k, p);
 	return p;
 }
 
@@ -715,8 +1195,13 @@ extern "C" void*
 __wrap_memalign(size_t align, size_t size)
 {
 	void *p = __real_memalign(align, size);
-	for(int k = 0; p == nil && size && k < 16 && memFailed(size, k); k++)
+	if(p)
+		return p;
+	memFailedCaller = __builtin_return_address(0);
+	int k;
+	for(k = 0; p == nil && size && k < 16 && memFailed(size, k); k++)
 		p = __real_memalign(align, size);
+	memRetried(size, k, p);
 	return p;
 }
 
@@ -741,12 +1226,50 @@ pspMemMark(const char *what)
 	last = kb;
 }
 
+#ifdef PSP_LITE
+// step 0: before the initial streaming, 1: before the animation files,
+// 2: after them (then the budget is set from the measurement)
+void
+pspMeasureFixedData(int step)
+{
+	static int beforeStreamingKB = -1, animStartKB = -1;
+	struct mallinfo mi = mallinfo();
+	int heapKB = (int)(mi.uordblks/1024);
+	int streamedKB = (int)(CStreaming::ms_memoryUsed/1024);
+	if(step == 0)
+		beforeStreamingKB = heapKB - streamedKB - pspSfxCacheUsedKB();
+	else if(step == 1)
+		animStartKB = heapKB;
+	else if(step == 2 && beforeStreamingKB > 0 && animStartKB > 0){
+		int animKB = heapKB - animStartKB;
+		int fixedKB = beforeStreamingKB + (animKB > 0 ? animKB : 0) + GAMEPLAY_ALLOWANCE_KB;
+		int oldBudget = pspStreamingBudget();
+		pspFixedDataKB = fixedKB;
+		CStreaming::ms_memoryAvailable = pspStreamingBudget();
+		pspBudgetEpoch++;
+		char b[256];
+		snprintf(b, sizeof(b), "memory: fixed game data measured %d KB (%d KB before streaming, animations %d KB, +%d KB for playing; was %d KB estimated), streaming budget %d KB (was %d KB)%s\n",
+			fixedKB, beforeStreamingKB, animKB, GAMEPLAY_ALLOWANCE_KB, FIXED_DATA_ESTIMATE_KB + 512,
+			(int)(pspStreamingBudget()/1024), oldBudget/1024,
+			pspFixedDataOverrideKB > 0 ? " - fixed_data_kb in the settings is used instead" : "");
+		pspLog(b);
+		snprintf(b, sizeof(b), "memory outside the heap: %d KB free, largest piece %d KB (heap %d KB)\n",
+			(int)(sceKernelTotalFreeMemSize()/1024), (int)(sceKernelMaxFreeMemSize()/1024), pspHeapTotalKB);
+		pspLog(b);
+	}
+}
+#endif
+
 int
 pspFreeHeapKB(void)
 {
 	struct mallinfo mi = mallinfo();
 	return pspHeapTotalKB - (int)(mi.uordblks/1024);
 }
+
+// (the on-screen memory counter)
+int pspHeapUsedKB(void) { return pspHeapTotalKB - pspFreeHeapKB(); }
+int pspHeapSizeKB(void) { return pspHeapTotalKB; }
 
 
 // Freeze watchdog: when no frame has been finished for 3 seconds (the sound
@@ -802,6 +1325,7 @@ volatile int pspRemovingModel = -1;	// the model being removed (3DS freeze repor
 // before, nothing in the log said where). Written next to EBOOT.PBP and
 // loaded at start; on a PSP that doesn't allow it the game runs without.
 #include "re3crash_prx.h"
+#include "GitSHA1.h"
 // where a crashed thread is sent (it can't go back to what crashed); the
 // crash catcher's own thread writes the report meanwhile
 static void __attribute__((noinline))
@@ -811,12 +1335,36 @@ pspCrashPark(void)
 		__asm__ volatile("nop");
 }
 
+// Where the game's code is: crash addresses (re3_crash.txt, or the PC in
+// PPSSPP's crash message) minus this are addresses in the reVC ELF of the
+// same build (tools/crash2line.sh)
+static void
+logCodeBase(void)
+{
+	SceKernelModuleInfo mi;
+	memset(&mi, 0, sizeof(mi));
+	mi.size = sizeof(mi);
+	SceUID mod = sceKernelGetModuleIdByAddress((void*)&logCodeBase);
+	char b[200];
+	if(mod >= 0 && sceKernelQueryModuleInfo(mod, &mi) >= 0)
+		snprintf(b, sizeof(b), "code base: text %08x size %08x (module %s, logCodeBase at %08x, build %s)\n",
+			mi.text_addr, mi.text_size, mi.name, (unsigned)(uintptr)&logCodeBase, g_GIT_SHA1);
+	else
+		snprintf(b, sizeof(b), "code base: unknown, logCodeBase at %08x (build %s)\n", (unsigned)(uintptr)&logCodeBase, g_GIT_SHA1);
+	pspLog(b);
+}
+
 static void
 startCrashCatcher(void)
 {
 	char cwd[160], path[200], crash[200];
-	if(getcwd(cwd, sizeof(cwd)) == nil)
+	if(pspOnDisc)
+		snprintf(cwd, sizeof(cwd), "%s", pspUserPath(""));	// (ends with a slash)
+	else if(getcwd(cwd, sizeof(cwd)) == nil)
 		return;
+	int cl = strlen(cwd);
+	if(cl > 0 && cwd[cl-1] == '/')
+		cwd[cl-1] = '\0';
 	snprintf(path, sizeof(path), "%s/re3crash.prx", cwd);
 	snprintf(crash, sizeof(crash), "%s/re3_crash.txt", cwd);
 	{
@@ -838,9 +1386,17 @@ startCrashCatcher(void)
 		memcpy(args + len, &park, 4);
 		r = sceKernelStartModule(mod, len + 4, args, &status, nil);
 	}
+	bool working = r >= 0 && status >= 0;
 	char b[256];
-	snprintf(b, sizeof(b), "crash catcher: %s (module %x, handler %x)\n", r >= 0 && status >= 0 ? "on" : "not working on this PSP", (unsigned)r, (unsigned)status);
+	snprintf(b, sizeof(b), "crash catcher: %s (module %x, handler %x)\n", working ? "on" : "not working on this PSP", (unsigned)r, (unsigned)status);
 	pspLog(b);
+	if(!working && pspCrashLog){
+		// no re3_crash.txt then (PPSSPP shows the crash itself: its address
+		// goes with the code base below): every log line goes out at once
+		pspLogEveryLine = true;
+		pspLog("crash log: every line written at once (no crash catcher)\n");
+	}
+	logCodeBase();
 }
 
 static void
@@ -858,12 +1414,14 @@ pspEnsureFreeMemory(int minKB)
 	if(pspHeapTotalKB == 0)
 		return;
 	int n = 0;
+	int lods = CStreaming::ms_numLodsRemovedForMemory;
 	while(pspFreeHeapKB() < minKB && n++ < 400)
-		if(!CStreaming::RemoveLeastUsedModel())
+		if(!CStreaming::RemoveModelForMemory())	// (LODs first)
 			break;
 	if(n > 0){
-		char b[96];
-		snprintf(b, sizeof(b), "memory: unloaded %d models, %d KB free\n", n, pspFreeHeapKB());
+		char b[112];
+		snprintf(b, sizeof(b), "memory: unloaded %d models (%d LOD), %d KB free\n", n,
+			CStreaming::ms_numLodsRemovedForMemory - lods, pspFreeHeapKB());
 		pspLog(b);
 	}
 }
@@ -904,26 +1462,144 @@ pspSavedataTick(void)
 	pspSavedataPump();
 }
 
+// Before a cutscene, or a mission loading its cutscene characters: what the
+// models' clean-up can't reach. The street people and cars go for the
+// cutscene (for the characters only the cars off screen; never the car the
+// player is in or the nearest one they've driven), and with them
+// their models; the sound effects cache is emptied (small samples all over
+// the heap). Unloading models alone left 4 MB free in pieces of 68 KB at most
+// in The Party: the small things between the gaps stayed.
+static void
+pspDeepClean(const char *why, bool offScreenOnly, bool people)
+{
+	int freeKB = pspFreeHeapKB(), largest = pspLargestFreeKB(4096);
+	CVehicle *playerCar = FindPlayerVehicle();
+	// the car the player came in (the nearest one they've driven) stays:
+	// it was gone after the cutscene, parked at the mission marker
+	CVehicle *ownCar = nil;
+	{
+		CVector pos = FindPlayerCoors();
+		float best = 1.0e30f;
+		for(int i = CPools::GetVehiclePool()->GetSize() - 1; i >= 0; i--){
+			CVehicle *v = CPools::GetVehiclePool()->GetSlot(i);
+			if(v == nil || !v->bHasBeenOwnedByPlayer || v == playerCar)
+				continue;
+			float d = (v->GetPosition() - pos).MagnitudeSqr();
+			if(d < best){
+				best = d;
+				ownCar = v;
+			}
+		}
+	}
+	int cars = 0, peds = 0;
+	for(int i = CPools::GetVehiclePool()->GetSize() - 1; i >= 0; i--){
+		CVehicle *v = CPools::GetVehiclePool()->GetSlot(i);
+		if(v == nil || v == playerCar || v == ownCar || v->bIsLocked || !v->CanBeDeleted() ||
+		   v->VehicleCreatedBy == MISSION_VEHICLE || (offScreenOnly && v->GetIsOnScreen()))
+			continue;
+		bool player = v->pDriver && v->pDriver->IsPlayer();
+		for(int j = 0; j < v->m_nNumMaxPassengers; j++)
+			if(v->pPassengers[j] && v->pPassengers[j]->IsPlayer())
+				player = true;
+		if(player)
+			continue;
+		if(v->pDriver){
+			CPopulation::RemovePed(v->pDriver);
+			v->pDriver = nil;
+		}
+		for(int j = 0; j < v->m_nNumMaxPassengers; j++)
+			if(v->pPassengers[j]){
+				CPopulation::RemovePed(v->pPassengers[j]);
+				v->pPassengers[j] = nil;
+				v->m_nNumPassengers--;
+			}
+		CCarCtrl::RemoveFromInterestingVehicleList(v);
+		CWorld::Remove(v);
+		delete v;
+		cars++;
+	}
+	for(int i = people ? CPools::GetPedPool()->GetSize() - 1 : -1; i >= 0; i--){
+		CPed *p = CPools::GetPedPool()->GetSlot(i);
+		if(p == nil || p->IsPlayer() || !p->CanBeDeleted() || p->CharCreatedBy == MISSION_CHAR ||
+		   (p->m_leader && p->m_leader->IsPlayer()) ||	// (the player's gang)
+		   (offScreenOnly && p->GetIsOnScreen()))
+			continue;
+		CPopulation::RemovePed(p);
+		peds++;
+	}
+	int sfxKB = pspTune.audio ? pspSfxCacheFlush() : 0;
+	int n = 0;
+	while(n < 512 && CStreaming::RemoveModelForMemory())	// (what they used, LODs first)
+		n++;
+	char b[288];
+	snprintf(b, sizeof(b), "memory: clean-up for %s: %d cars and %d people removed%s, %d KB of sound effects, %d models unloaded; %d KB free (largest %d KB) -> %d KB free (largest %d KB)\n",
+		why, cars, peds, ownCar ? " (the player's last car kept)" : "", sfxKB, n, freeKB, largest, pspFreeHeapKB(), pspLargestFreeKB(4096));
+	pspLog(b);
+	pspLogFlush();
+}
+
+// A mission script loading a cutscene character ("cs..."): once for the
+// batch (the first of them, then not again for 5 s)
+void
+pspMakeRoomForCutsceneCharacter(const char *name)
+{
+	if(pspHeapTotalKB == 0 || CCutsceneMgr::IsRunning())
+		return;
+	if(!((name[0] == 'c' || name[0] == 'C') && (name[1] == 's' || name[1] == 'S')))
+		return;
+	uint32 now = CTimer::GetTimeInMilliseconds();
+	if(memState.lastCharClean != 0 && now - memState.lastCharClean < 5000)
+		return;
+	memState.lastCharClean = now;
+	memState.prepUntil = now + 30000;
+	char why[40];
+	snprintf(why, sizeof(why), "cutscene characters (%.8s)", name);
+	pspDeepClean(why, true, false);	// (off-screen cars only: the people stay)
+	// still no big pieces: the buildings' models too, as the memory guard
+	// would do in the middle of loading them anyway
+	if(pspLargestFreeKB(1024) < 512){
+		pspLetStreetsGo();
+		int n = 0;
+		while(n < 512 && CStreaming::RemoveModelForMemory())
+			n++;
+		char b[128];
+		snprintf(b, sizeof(b), "memory: the streets let go for the characters: %d models unloaded, %d KB free (largest %d KB)\n",
+			n, pspFreeHeapKB(), pspLargestFreeKB(4096));
+		pspLog(b);
+	}
+}
+
+// Streaming.cpp: make this model ready for the GE right after loading?
+// Cutscene characters and objects always; anything while a cutscene is
+// being prepared (from its characters' clean-up until it runs: the yacht)
+bool
+pspPreInstanceWanted(int32 id)
+{
+	if((id >= MI_SPECIAL01 && id <= MI_SPECIAL04) || (id >= MI_CUTOBJ01 && id <= MI_CUTOBJ05))
+		return true;
+	if(memState.prepUntil == 0)
+		return false;
+	if(CCutsceneMgr::IsRunning() || CTimer::GetTimeInMilliseconds() > memState.prepUntil){
+		memState.prepUntil = 0;
+		return false;
+	}
+	return true;
+}
+
 int pspCutsceneForceFree;	// testing aid: "cutscene NAME force"
 void
 pspMakeRoomForCutscene(int needKB)
 {
 	if(pspHeapTotalKB == 0)
 		return;
+	pspDeepClean("the cutscene", false, true);
+	memState.prepUntil = CTimer::GetTimeInMilliseconds() + 30000;
 	pspEnsureFreeMemory(needKB);
 	int largest = pspLargestFreeKB(8192);
 	int freeKB = pspFreeHeapKB();
 	char b[160];
 	if(freeKB < needKB || largest < 4096 || pspCutsceneForceFree){
-		int x, y;
-		for(x = 0; x < NUMSECTORS_X; x++)
-			for(y = 0; y < NUMSECTORS_Y; y++){
-				CSector *sect = CWorld::GetSector(x, y);
-				CStreaming::DeleteRwObjectsInSectorList(sect->m_lists[ENTITYLIST_BUILDINGS]);
-				CStreaming::DeleteRwObjectsInSectorList(sect->m_lists[ENTITYLIST_BUILDINGS_OVERLAP]);
-				CStreaming::DeleteRwObjectsInSectorList(sect->m_lists[ENTITYLIST_DUMMIES]);
-				CStreaming::DeleteRwObjectsInSectorList(sect->m_lists[ENTITYLIST_DUMMIES_OVERLAP]);
-			}
+		pspLetStreetsGo();
 		pspEnsureFreeMemory(needKB + 6*1024);
 		snprintf(b, sizeof(b), "memory for the cutscene: %d KB free, largest block %d KB; the streets let go: %d KB free, largest block %d KB\n",
 			freeKB, largest, pspFreeHeapKB(), pspLargestFreeKB(8192));
@@ -933,6 +1609,365 @@ pspMakeRoomForCutscene(int needKB)
 	pspLogFlush();
 }
 
+
+#ifdef PSP_LITE
+// The PSP-1000's streaming budget follows the memory that's really free.
+// A fixed budget had to leave room for the whole sound effects cache and
+// guesses: with sound on it was 1.5 MB smaller (4.3 MB) while 2.8-3.7 MB of
+// the heap stayed unused, too small for what's in view at 150 m, so the
+// streamer kept making room (MakeSpaceFor: unused models, then the RwObjects
+// behind the camera) for models it needed again a moment later: buildings
+// and people popping in and out.
+//
+// Every 2 s, against what must stay free (the memory guard's minimum and the
+// room the sound cache may still fill):
+// - more than that plus a margin is free: the budget goes up (only while
+//   streaming uses most of it, at most FOLLOW_STEP_KB at a time, at most
+//   FOLLOW_MAX_EXTRA_KB over the measured budget);
+// - less than that is free: the budget goes down to what's loaded, no lower,
+//   so nothing more gets loaded. The unused models among those are unloaded
+//   by the free-memory check (pspEnsureFreeMemory), and the budget follows
+//   them down. It used to go down by the shortfall every time, below what
+//   was loaded: in the Malibu everything loaded was in use (the club's
+//   rooms, 36 people), so the streamer deleted the walls and furniture in
+//   view to get under it and loaded them again right away, free memory
+//   didn't change, and the budget slid from 5.3 MB to 4 MB with the room
+//   popping in and out.
+// Between the two (the margin) it stays. A failed allocation with less than
+// that free also holds it at what's loaded and stops the raising for 10 s;
+// one with more than that free failed because the free memory is in small
+// pieces, and a smaller budget doesn't help (the second cutscene of the
+// first mission with music on: a 377 KB block failed with 2.7 MB free, the
+// budget was held at 4.3 MB for 30 s with 3.4 MB free, and the streets and
+// the cutscene's room popped in and out all that time): the budget stays.
+// Not during cutscenes (they make their own room), not with fixed_data_kb
+// (the old fixed budget).
+enum {
+	FOLLOW_EVERY = 60,	// frames
+	FOLLOW_MARGIN_KB = 256,
+	FOLLOW_STEP_KB = 512,
+	FOLLOW_MAX_EXTRA_KB = 3072,
+	FOLLOW_HOLD_FRAMES = 300,
+	FOLLOW_MIN_KB = 4096,	// as pspStreamingBudget's lowest
+};
+
+static void
+followFreeMemory(bool failed)
+{
+	static int frame, hold, lastLoggedKB;
+	if(pspFixedDataOverrideKB > 0 || pspFixedDataKB == 0 || pspHeapTotalKB == 0)
+		return;
+	int curKB = (int)(CStreaming::ms_memoryAvailable/1024);
+	int usedKB = (int)(CStreaming::ms_memoryUsed/1024);
+	int nextKB = curKB;
+	const char *why = nil;
+	if(failed){
+		int cacheRoomKB = pspTune.audio ? Max(pspSfxCacheMemKB() - pspSfxCacheUsedKB(), 0) : 0;
+		int freeKB = pspFreeHeapKB();
+		if(freeKB >= MIN_FREE_KB + cacheRoomKB){
+			static uint32 lastLog;
+			uint32 now = CTimer::GetTimeInMillisecondsPauseMode();
+			if(now - lastLog > 5000){
+				lastLog = now;
+				char b[128];
+				snprintf(b, sizeof(b), "memory: an allocation failed with %d KB free (in small pieces), streaming budget kept at %d KB\n",
+					freeKB, curKB);
+				pspLog(b);
+			}
+			return;
+		}
+		nextKB = Min(curKB, usedKB);
+		hold = FOLLOW_HOLD_FRAMES;
+		why = "an allocation failed";
+	}else{
+		if(hold > 0)
+			hold--;	// (only lowering meanwhile)
+		if(++frame < FOLLOW_EVERY || CCutsceneMgr::IsRunning())
+			return;
+		frame = 0;
+		int cacheRoomKB = pspTune.audio ? Max(pspSfxCacheMemKB() - pspSfxCacheUsedKB(), 0) : 0;
+		int needKB = MIN_FREE_KB + cacheRoomKB;
+		int freeKB = pspFreeHeapKB();
+		int spareKB = freeKB - needKB - FOLLOW_MARGIN_KB;
+		if(hold == 0 && spareKB > 128 && usedKB > curKB*9/10){
+			nextKB = curKB + Min(spareKB, (int)FOLLOW_STEP_KB);
+			why = "free memory";
+		}else if(freeKB < needKB && usedKB < curKB){
+			nextKB = usedKB;
+			why = "memory running short, held at what's loaded";
+		}
+	}
+	int maxKB = pspStreamingBudget()/1024 + FOLLOW_MAX_EXTRA_KB;
+	if(nextKB > maxKB) nextKB = maxKB;
+	if(nextKB < FOLLOW_MIN_KB) nextKB = FOLLOW_MIN_KB;
+	if(nextKB == curKB)
+		return;
+	CStreaming::ms_memoryAvailable = (size_t)nextKB*1024;
+	// (logged when it moved by 512 KB or more since the last line, or went down)
+	if(nextKB < curKB || nextKB - lastLoggedKB >= 512 || lastLoggedKB - nextKB >= 512){
+		lastLoggedKB = nextKB;
+		char b[160];
+		snprintf(b, sizeof(b), "memory: streaming budget %d KB (%s: %d KB free, sound cache %d KB)\n",
+			nextKB, why, pspFreeHeapKB(), pspTune.audio ? pspSfxCacheUsedKB() : 0);
+		pspLog(b);
+	}
+}
+#endif
+
+// models the script lets go of after CLEAR_CUTSCENE or SET_AREA_VISIBLE
+// (Script3.cpp: mark_model_as_no_longer_needed, unload_special_character)
+void
+pspScriptReleasedModel(int32 id)
+{
+	if(memState.clearUntil == 0 || id < 0 || id >= MODELINFOSIZE)
+		return;
+	for(int i = 0; i < memState.numReleased; i++)
+		if(memState.released[i] == id)
+			return;
+	if(memState.numReleased < (int)ARRAY_SIZE(memState.released))
+		memState.released[memState.numReleased++] = (int16)id;
+}
+
+// CLEAR_CUTSCENE (pspCutsceneCleared), SET_AREA_VISIBLE (Script7.cpp), a
+// respawn after dying or being busted (GameLogic.cpp) or a loaded save
+// (Game.cpp): 5 s from now. Again while it's on: 5 s from then, what's
+// noted is kept. Unused models are unloaded to make room for the reserve
+// only after cutscenes (the screen's faded): elsewhere they'd stream
+// straight back in (the Malibu).
+void
+pspStartAfterRelease(const char *why, bool unloadForReserve)
+{
+	bool on = memState.clearUntil != 0;
+	memState.clearUntil = CTimer::GetTimeInMillisecondsPauseMode() + 5000;
+	if(memState.clearUntil == 0)
+		memState.clearUntil = 1;
+	if(!on){
+		memState.unloadedReleased = 0;
+		memState.unloadedForReserve = 0;
+		memState.numReleased = 0;
+		memState.unloadForReserve = false;
+		memState.reserveMissing = false;
+	}
+	if(unloadForReserve)
+		memState.unloadForReserve = true;
+	strncpy(memState.why, why ? why : "", sizeof(memState.why)-1);
+	memState.why[sizeof(memState.why)-1] = '\0';
+}
+
+// a model the script has let go of: loaded, nothing uses it, removable
+// (cars aren't: the streamer keeps track of those itself)
+static bool
+pspModelReleased(int32 id)
+{
+	CStreamingInfo &si = CStreaming::ms_aInfoForModel[id];
+	CBaseModelInfo *mi = CModelInfo::GetModelInfo(id);
+	return mi && mi->GetModelType() != MITYPE_VEHICLE && si.m_loadState == STREAMSTATE_LOADED &&
+	       (si.m_flags & (STREAMFLAGS_SCRIPTOWNED | STREAMFLAGS_DONT_REMOVE)) == 0 &&
+	       mi->GetNumRefs() == 0;
+}
+
+// unload it, with its textures when nothing else has them
+static bool
+pspUnloadReleased(int32 id)
+{
+	if(!pspModelReleased(id))
+		return false;
+	int32 txd = CModelInfo::GetModelInfo(id)->GetTxdSlot();
+	CStreaming::RemoveModel(id);
+	if(txd >= 0){
+		int32 tid = txd + STREAM_OFFSET_TXD;
+		CStreamingInfo &ti = CStreaming::ms_aInfoForModel[tid];
+		if(ti.m_loadState == STREAMSTATE_LOADED && CTxdStore::GetNumRefs(txd) == 0 &&
+		   !CStreaming::IsTxdUsedByRequestedModels(txd) &&
+		   (ti.m_flags & (STREAMFLAGS_SCRIPTOWNED | STREAMFLAGS_DONT_REMOVE)) == 0)
+			CStreaming::RemoveModel(tid);
+	}
+	return true;
+}
+
+// Streets refilled at once after a cutscene and when leaving an interior,
+// instead of a car or a person now and then, out of sight. Cutscenes unload
+// the area's people and cars (and the yacht's clears the world), so it
+// waits for their models to be back (or 6 s). Then, in one go, the traffic
+// is made what the densities of psp_settings.txt want: random cars with a
+// driver and random people on foot. Parked or empty cars and what the
+// script made (the mission's cars and characters, shop clerks, dancers)
+// don't count, as they would in the game's own counts.
+int pspRefillCars = -1, pspRefillPeds = -1;
+static struct {
+	char why[24];
+	uint32 since;	// armed at (0: off)
+} refill;
+
+void
+pspRefillStreets(const char *why)
+{
+	strncpy(refill.why, why ? why : "", sizeof(refill.why)-1);
+	refill.why[sizeof(refill.why)-1] = '\0';
+	refill.since = CTimer::GetTimeInMillisecondsPauseMode();
+	if(refill.since == 0)
+		refill.since = 1;
+}
+
+static int
+pspCarsWanted(void)
+{
+	return (int)(CWorld::Players[CWorld::PlayerInFocus].m_nTrafficMultiplier * CCarCtrl::CarDensityMultiplier *
+		CIniFile::CarNumberMultiplier * pspTune.carDensity * pspDynDensity);
+}
+
+// random cars someone drives (not the player)
+static int
+pspTrafficCars(void)
+{
+	int n = 0, size = CPools::GetVehiclePool()->GetSize();
+	for(int i = 0; i < size; i++){
+		CVehicle *v = CPools::GetVehiclePool()->GetSlot(i);
+		if(v && v->VehicleCreatedBy == RANDOM_VEHICLE && v->pDriver && !v->pDriver->IsPlayer() &&
+		   v->GetStatus() != STATUS_WRECKED)
+			n++;
+	}
+	return n;
+}
+
+// random people on foot, alive (the script's ones and drivers aren't)
+static int
+pspTrafficPeds(void)
+{
+	int n = 0, size = CPools::GetPedPool()->GetSize();
+	for(int i = 0; i < size; i++){
+		CPed *p = CPools::GetPedPool()->GetSlot(i);
+		if(p && p->CharCreatedBy == RANDOM_CHAR && !p->IsPlayer() && !p->bInVehicle && !p->DyingOrDead())
+			n++;
+	}
+	return n;
+}
+
+static void
+pspRefillStep(void)
+{
+	if(refill.since == 0)
+		return;
+	if(CCutsceneMgr::IsRunning() || CCutsceneMgr::IsCutsceneProcessing() || CTimer::GetIsPaused())
+		return;
+	uint32 now = CTimer::GetTimeInMillisecondsPauseMode();
+	// the area's people (or most of its kinds) and a couple of car models
+	// back, and the streamer not busy with them any more
+	int pedModels = CStreaming::PspZonePedsInMemory();
+	int carModels = CStreaming::ms_numVehiclesLoaded;
+	bool ready = pedModels >= 3 && carModels >= 2 && CStreaming::ms_numModelsRequested < 4;
+	if(!ready && now - refill.since < 6000)
+		return;
+	float waited = (now - refill.since)/1000.0f;
+	refill.since = 0;
+	int cars = pspTrafficCars(), carsWanted = pspCarsWanted();
+	int peds = pspTrafficPeds(), pedsWanted = (int)pspPedsWanted;
+	int carsAdded = pspRefillAddCars(cars, carsWanted);
+	int pedsAdded = pspRefillAddPeds(peds, pedsWanted);
+	// what isn't counted: the script's cars and characters, parked or empty cars
+	int scriptCars = 0, idleCars = 0, scriptPeds = 0;
+	for(int i = 0; i < CPools::GetVehiclePool()->GetSize(); i++){
+		CVehicle *v = CPools::GetVehiclePool()->GetSlot(i);
+		if(v == nil || v == FindPlayerVehicle()) continue;
+		if(v->VehicleCreatedBy == MISSION_VEHICLE) scriptCars++;
+		else if(v->pDriver == nil) idleCars++;
+	}
+	for(int i = 0; i < CPools::GetPedPool()->GetSize(); i++){
+		CPed *p = CPools::GetPedPool()->GetSlot(i);
+		if(p && !p->IsPlayer() && p->CharCreatedBy != RANDOM_CHAR) scriptPeds++;
+	}
+	char b[256];
+	snprintf(b, sizeof(b), "TRAFFIC streets refilled after %s (%.1f s for the models: %d people, %d cars): driven cars %d + %d of %d wanted, people on foot %d + %d of %d (not counted: %d script cars, %d parked or empty, %d script characters)\n",
+		refill.why, waited, pedModels, carModels, cars, carsAdded, carsWanted, peds, pedsAdded, pedsWanted,
+		scriptCars, idleCars, scriptPeds);
+	pspLog(b);
+}
+
+// End of every frame for 5 s after CLEAR_CUTSCENE (pspCutsceneCleared) or
+// SET_AREA_VISIBLE.
+// The script's let go of models only count as just used (removed last by the
+// streamer, after the streets): the cutscene's characters and objects and
+// whatever it marked no longer needed (the yacht) are unloaded as soon as
+// nothing uses them. Then, if the cutscene used the emergency reserve, it's
+// taken back; with no piece that big, unused models go a batch a frame
+// (LODs first) and it's tried again.
+static void
+pspAfterCutsceneStep(void)
+{
+	if(memState.clearUntil == 0)
+		return;
+	char b[320];
+	const char *cut = memState.why;
+	for(int32 id = MI_SPECIAL01; id <= MI_SPECIAL04; id++)
+		if(pspUnloadReleased(id))
+			memState.unloadedReleased++;
+	for(int32 id = MI_CUTOBJ01; id <= MI_CUTOBJ05; id++)
+		if(pspUnloadReleased(id))
+			memState.unloadedReleased++;
+	for(int i = 0; i < memState.numReleased; i++)
+		if(memState.released[i] >= 0 && pspUnloadReleased(memState.released[i])){
+			memState.unloadedReleased++;
+			memState.released[i] = -1;	// done
+		}
+
+	// The reserve, whenever it's missing in the window (it may be used up
+	// after the window opened: the Malibu's load scene). Taken back only
+	// with 1 MB free besides it, or the next big allocation fails and uses
+	// it straight away again.
+	if(emergencyReserve == nil){
+		memState.reserveMissing = true;
+		for(int pass = 0; pass < 2 && emergencyReserve == nil; pass++){
+			if(pspFreeHeapKB() >= RESERVE_SIZE/1024 + RESERVE_MARGIN_KB)
+				emergencyReserve = __real_malloc(RESERVE_SIZE);
+			if(emergencyReserve || pass > 0 || !memState.unloadForReserve)
+				break;
+			// (after cutscenes) no room or no piece that big yet: a batch of
+			// unused models (LODs first), then again
+			int k = 0;
+			while(k < 32 && CStreaming::RemoveModelForMemory())
+				k++;
+			memState.unloadedForReserve += k;
+			if(k == 0)
+				break;
+		}
+		if(emergencyReserve){
+			snprintf(b, sizeof(b), "memory: emergency reserve refilled after %s: %d KB; %d models the script let go of and %d more unloaded, %d KB free, largest piece %d KB\n",
+				cut, RESERVE_SIZE/1024, memState.unloadedReleased, memState.unloadedForReserve, pspFreeHeapKB(), pspLargestFreeKB(1024));
+			pspLog(b);
+		}
+	}
+
+	if(CTimer::GetTimeInMillisecondsPauseMode() > memState.clearUntil){
+		// the end: what the script let go of that's still in use stays
+		char *p = b;
+		p += snprintf(b, sizeof(b), "memory: after %s: %d models the script let go of unloaded", cut, memState.unloadedReleased);
+		// (two lists: cars are left to the car slots, the rest stayed in use)
+		for(int cars = 0; cars < 2; cars++){
+			int kept = 0;
+			for(int i = 0; i < memState.numReleased && p - b < 240; i++){
+				int32 id = memState.released[i];
+				if(id < 0)
+					continue;
+				CBaseModelInfo *mi = CModelInfo::GetModelInfo(id);
+				if(mi == nil || CStreaming::ms_aInfoForModel[id].m_loadState != STREAMSTATE_LOADED ||
+				   (mi->GetModelType() == MITYPE_VEHICLE) != (cars == 1))
+					continue;
+				p += sprintf(p, "%s %s", kept++ ? "," : cars ? "; cars, left to the car slots:" : "; still in use (kept):", mi->GetModelName());
+			}
+		}
+		sprintf(p, "; %d KB free, largest piece %d KB\n", pspFreeHeapKB(), pspLargestFreeKB(1024));
+		pspLog(b);
+		if(emergencyReserve == nil && memState.reserveMissing){
+			int fr = pspFreeHeapKB(), lg = pspLargestFreeKB(1024);
+			snprintf(b, sizeof(b), "memory: emergency reserve not refilled after %s: %s (%d KB free, largest piece %d KB)%s\n",
+				cut, fr < RESERVE_SIZE/1024 + RESERVE_MARGIN_KB ? "not enough free memory besides it" : "no piece that big",
+				fr, lg, memState.unloadForReserve ? "" : "; taken back later, when there's a piece");
+			pspLog(b);
+		}
+		memState.clearUntil = 0;
+	}
+}
+
 static void
 memoryMaintenance(void)
 {
@@ -940,41 +1975,184 @@ memoryMaintenance(void)
 	static int lastFailures;
 	static int calmFrames;
 	static int fullBudget;
+#ifdef PSP_LITE
+	static int budgetEpoch = -1;
+	if(budgetEpoch != pspBudgetEpoch){	// (measured while loading)
+		budgetEpoch = pspBudgetEpoch;
+		fullBudget = 0;
+	}
+#endif
 	if(fullBudget == 0)
 		fullBudget = pspStreamingBudget();
 	batches = 0;
+	memState.streetsLetGo = false;
+	// a model got no memory for its first draw (not drawn yet, tried again
+	// each frame): make room now, between frames, where the buildings may go
+	if(rw::psp::instanceStarve.failedBytes){
+		uint32 now = CTimer::GetTimeInMilliseconds();
+		int freeKB = pspFreeHeapKB(), largest = pspLargestFreeKB(1024);
+		bool letGo = memState.lastInstLetGo == 0 || now - memState.lastInstLetGo > 3000;
+		if(letGo){
+			memState.lastInstLetGo = now;
+			pspLetStreetsGo();
+		}
+		int n = 0;
+		while(n < 256 && CStreaming::RemoveModelForMemory())
+			n++;
+		char b[224];
+		snprintf(b, sizeof(b), "memory: a model found no %u bytes for its first draw (put off, %u times so far)%s, %d models unloaded; %d KB free (largest %d KB) -> %d KB free (largest %d KB)\n",
+			(unsigned)rw::psp::instanceStarve.failedBytes, (unsigned)rw::psp::instanceStarve.failures, letGo ? ": the streets let go" : "",
+			n, freeKB, largest, pspFreeHeapKB(), pspLargestFreeKB(1024));
+		pspLog(b);
+		pspLogFlush();
+		rw::psp::instanceStarve.failedBytes = 0;
+	}
+	// still failing quietly (each failure restarts the quiet second, so a
+	// model that never fits wrote nothing more): a line every 3 s
+	if(rw::psp::instanceStarve.starved > 0 && rw::psp::instanceStarve.failures != memState.loggedFailures){
+		uint32 now = CTimer::GetTimeInMilliseconds();
+		if(now - memState.lastStarveLog >= 3000){
+			memState.lastStarveLog = now;
+			memState.loggedFailures = rw::psp::instanceStarve.failures;
+			char b[160];
+			snprintf(b, sizeof(b), "memory: models still waiting to be drawn (%u tries put off so far), %d KB free (largest %d KB)\n",
+				(unsigned)rw::psp::instanceStarve.failures, pspFreeHeapKB(), pspLargestFreeKB(1024));
+			pspLog(b);
+		}
+	}
+	if(rw::psp::instanceStarve.starved > 0)
+		rw::psp::instanceStarve.starved--;
 	if(memFailures != lastFailures){
 		// we ran dry: stream less for a while
 		lastFailures = memFailures;
 		calmFrames = 0;
+#ifdef PSP_LITE
+		followFreeMemory(true);
+#else
 		if(CStreaming::ms_memoryAvailable > 12*1024*1024)
 			CStreaming::ms_memoryAvailable -= 2*1024*1024;
 		char b[96];
 		snprintf(b, sizeof(b), "memory: streaming budget lowered to %d KB\n", (int)(CStreaming::ms_memoryAvailable/1024));
 		pspLog(b);
+#endif
 		pspEnsureFreeMemory(MIN_FREE_KB + RESERVE_SIZE/1024);
 	}else{
-		if((++frame % 10) == 0)
-			pspEnsureFreeMemory(MIN_FREE_KB);
-		if((frame % 30) == 15 && !CCutsceneMgr::IsRunning()){
+#ifdef PSP_LITE
+		followFreeMemory(false);
+#endif
+		if((++frame % 10) == 0){
+			// (GTA III's interiors are on the map: no areas)
+			bool interior = false;
+			if(pspFreeHeapKB() < (interior ? MIN_FREE_TRIGGER_INTERIOR_KB : MIN_FREE_TRIGGER_KB))
+				pspEnsureFreeMemory(MIN_FREE_KB);
+		}
+		// Paused for 30 s when it didn't help: in the Malibu the largest
+		// block stayed at 255 KB however much went, and what went was the
+		// club's own outside walls (club_exterior02/10, in view), streamed
+		// straight back in; with the budget held at what's loaded each
+		// reload pushed out another of the club's textures (cl_vegbits.txd
+		// was read 99 times in a few minutes, 8-18 frames over 33 ms per
+		// second instead of 1). It stops when the largest block didn't grow
+		// by 32 KB, or when a model it unloaded in the last 30 s is back.
+		static struct {
+			uint32 pauseUntil;
+			uint32 when[32];
+			int16 id[32];
+			int n;
+		} back;
+		uint32 nowMs = CTimer::GetTimeInMilliseconds();
+		if((frame % 30) == 15 && !CCutsceneMgr::IsRunning() && back.n > 0 &&
+		   (int32)(nowMs - back.pauseUntil) >= 0){
+			// anything unloaded here lately loaded again?
+			int keep = 0, again = -1;
+			for(int k = 0; k < back.n; k++){
+				if(nowMs - back.when[k] > 30000)
+					continue;
+				if(again < 0 && CStreaming::HasModelLoaded(back.id[k]))
+					again = back.id[k];
+				back.id[keep] = back.id[k];
+				back.when[keep++] = back.when[k];
+			}
+			back.n = keep;
+			if(again >= 0){
+				back.pauseUntil = nowMs + 30000;
+				back.n = 0;
+				char name[32], b[192];
+				pspStreamName(again, name, sizeof(name));
+				snprintf(b, sizeof(b), "memory: free memory in small pieces, but %s came straight back after being unloaded: not unloading for that for 30 s (largest block %d KB)\n",
+					name, pspLargestFreeKB(1024));
+				pspLog(b);
+			}
+		}
+		if((frame % 30) == 15 && !CCutsceneMgr::IsRunning() && (int32)(nowMs - back.pauseUntil) >= 0){
 			// the free memory got cut up into small gaps: unload a few
 			// unused models so they join up again (big loads need 512 KB+)
 			int largest = pspLargestFreeKB(1024);
+			int largestBefore = largest;
 			if(largest < 768){
+				// which ones, for the log (the same ones again and again
+				// means they're streamed straight back in)
+				static struct { int n, total; int16 id[48]; uint8 times[48]; } un;
 				int n = 0;
-				while(n < 32 && largest < 1024 && CStreaming::RemoveLeastUsedModel()){
+				for(;;){
+					if(n >= 32 || largest >= 1024)
+						break;
+					pspLastRemovedModel = -1;
+					if(!CStreaming::RemoveModelForMemory())	// (LODs first)
+						break;
 					n++;
+					int id = pspLastRemovedModel;
+					if(id >= 0 && back.n < (int)ARRAY_SIZE(back.id)){
+						back.id[back.n] = (int16)id;
+						back.when[back.n++] = nowMs;
+					}
+					if(id >= 0){
+						int k;
+						for(k = 0; k < un.n && un.id[k] != id; k++);
+						if(k < un.n){
+							if(un.times[k] < 255) un.times[k]++;
+						}else if(un.n < (int)ARRAY_SIZE(un.id)){
+							un.id[un.n] = (int16)id;
+							un.times[un.n++] = 1;
+						}
+					}
 					if((n & 7) == 0) largest = pspLargestFreeKB(1024);
 				}
-				static int logged;
-				if(logged++ < 40){
-					char b[128];
-					snprintf(b, sizeof(b), "memory: free memory in small pieces, unloaded %d models, largest block now %d KB\n", n, pspLargestFreeKB(1024));
+				un.total += n;
+				// didn't join anything up: leave it for 30 s
+				bool useless = n > 0 && pspLargestFreeKB(1024) < largestBefore + 32;
+				if(useless){
+					back.pauseUntil = nowMs + 30000;
+					back.n = 0;
+				}
+				// (every time, at most once in 5 s: a cap of 40 lines ran
+				// out long before the crash it would have explained)
+				static uint32 lastLog;
+				uint32 now = CTimer::GetTimeInMilliseconds();
+				if(now - lastLog >= 5000 || lastLog == 0 || useless){
+					lastLog = now;
+					char b[640];
+					int len = snprintf(b, sizeof(b), "memory: free memory in small pieces, unloaded %d models (since the last such line), largest block now %d KB", un.total, pspLargestFreeKB(1024));
+					for(int k = 0; k < un.n && len < (int)sizeof(b) - 48; k++){
+						char name[32];
+						pspStreamName(un.id[k], name, sizeof(name));
+						len += snprintf(b + len, sizeof(b) - len, "%s %s", k ? "," : ":", name);
+						if(un.times[k] > 1)
+							len += snprintf(b + len, sizeof(b) - len, " x%d", un.times[k]);
+					}
+					if(len < (int)sizeof(b) - 8 && un.n == (int)ARRAY_SIZE(un.id))
+						len += snprintf(b + len, sizeof(b) - len, ", ...");
+					if(useless && len < (int)sizeof(b) - 48)
+						len += snprintf(b + len, sizeof(b) - len, " (didn't help: not unloading for 30 s)");
+					snprintf(b + (len < (int)sizeof(b) - 2 ? len : (int)sizeof(b) - 2), 2, "\n");
 					pspLog(b);
+					un.n = un.total = 0;
 				}
 			}
 		}
 		// 90 s without trouble: give 1 MB back, up to the normal budget
+		// (the PSP-1000's follows the free memory instead: followFreeMemory)
+#ifndef PSP_LITE
 		if(++calmFrames >= 2700 && CStreaming::ms_memoryAvailable < fullBudget){
 			calmFrames = 0;
 			if(pspFreeHeapKB() > MIN_FREE_KB + 4096){
@@ -986,10 +2164,69 @@ memoryMaintenance(void)
 				pspLog(b);
 			}
 		}
+#endif
 	}
-	if(emergencyReserve == nil)
+	pspAfterCutsceneStep();	// after CLEAR_CUTSCENE (pspCutsceneCleared)
+	pspRefillStep();	// after CLEAR_CUTSCENE, leaving an interior
+	pspLimitDeadBodies();	// dead_body_limit (Population.cpp)
+	if(emergencyReserve == nil && pspFreeHeapKB() >= RESERVE_SIZE/1024 + RESERVE_MARGIN_KB){
 		emergencyReserve = __real_malloc(RESERVE_SIZE);
+		if(emergencyReserve){
+			char b[96];
+			snprintf(b, sizeof(b), "memory: emergency reserve refilled (%d KB), %d KB free\n", RESERVE_SIZE/1024, pspFreeHeapKB());
+			pspLog(b);
+		}
+	}
 }
+// What the loaded models take (MODELS in memory), and what the streaming
+// budget counts for models, people, textures and the rest (by file size)
+static RpAtomic*
+addAtomicMemory(RpAtomic *atomic, void *data)
+{
+	if(atomic->geometry)
+		rw::psp::addModelMemory(atomic->geometry, (rw::psp::ModelMemory*)data);
+	return atomic;
+}
+
+static void
+logModelMemory(void)
+{
+	rw::psp::ModelMemory mm;
+	memset(&mm, 0, sizeof(mm));
+	uint32 budget[4] = { 0, 0, 0, 0 };	// models, people, textures, other
+	for(int i = 0; i < NUMSTREAMINFO; i++){
+		if(!CStreaming::HasModelLoaded(i))
+			continue;
+		uint32 size = CStreaming::ms_aInfoForModel[i].GetCdSize()*2048;	// (CD sectors)
+		if(i >= MODELINFOSIZE){
+			budget[2] += size;	// (texture dictionaries; GTA III streams no collision)
+			continue;
+		}
+		CBaseModelInfo *mi = CModelInfo::GetModelInfo(i);
+		if(mi == nil || mi->GetRwObject() == nil){
+			budget[0] += size;
+			continue;
+		}
+		budget[mi->GetModelType() == MITYPE_PED ? 1 : 0] += size;
+		if(mi->IsSimple()){
+			CSimpleModelInfo *smi = (CSimpleModelInfo*)mi;
+			for(int a = 0; a < smi->m_numAtomics && a < 3; a++)
+				if(smi->m_atomics[a] && smi->m_atomics[a]->geometry)
+					rw::psp::addModelMemory(smi->m_atomics[a]->geometry, &mm);
+		}else if(mi->IsClump())
+			RpClumpForAllAtomics((RpClump*)mi->GetRwObject(), addAtomicMemory, &mm);
+	}
+	debug("MODELS in memory: static %u (%u ready-made, %u not drawn yet): GE copies %u KB, PC arrays %u KB, PC index lists %u KB; "
+		"skinned (people) %u (%u ready-made, %u not drawn yet): GE copies %u KB, PC arrays %u KB, PC weights %u KB, bones %u KB; "
+		"streaming budget counts models %u KB, people %u KB, textures %u KB, collision and animations %u KB\n",
+		(unsigned)mm.models[0], (unsigned)mm.readyMade[0], (unsigned)mm.waiting[0],
+		(unsigned)(mm.geBytes[0]/1024), (unsigned)(mm.pcBytes[0]/1024), (unsigned)(mm.indexListBytes[0]/1024),
+		(unsigned)mm.models[1], (unsigned)mm.readyMade[1], (unsigned)mm.waiting[1],
+		(unsigned)(mm.geBytes[1]/1024), (unsigned)((mm.pcBytes[1] + mm.indexListBytes[1])/1024),
+		(unsigned)(mm.weightBytes/1024), (unsigned)(mm.boneBytes/1024),
+		(unsigned)(budget[0]/1024), (unsigned)(budget[1]/1024), (unsigned)(budget[2]/1024), (unsigned)(budget[3]/1024));
+}
+
 void
 psPrintMemory(const char *where)
 {
@@ -1001,6 +2238,7 @@ psPrintMemory(const char *where)
 		(unsigned)(rw::psp::listPeakBytes/1024), rw::psp::listDroppedDraws ? " (FULL, draws dropped)" : "");
 	rw::psp::listPeakBytes = 0;
 	rw::psp::listDroppedDraws = 0;
+	logModelMemory();
 	debug("CLIP models checked %u, clipped %u, triangles clipped %u, dropped %u, vertices %u, areas %u (%u partly in), triangles checked %u whole models %u by area (per 60 frames), %u triangles listed by area\n",
 		(unsigned)rw::psp::clipStats[0], (unsigned)rw::psp::clipStats[1], (unsigned)rw::psp::clipStats[2], (unsigned)rw::psp::clipStats[3],
 		(unsigned)rw::psp::clipStats[4], (unsigned)rw::psp::clipStats[5], (unsigned)rw::psp::clipStats[6],
@@ -1011,6 +2249,11 @@ psPrintMemory(const char *where)
 		(unsigned)rw::psp::bakeStats[3], (unsigned)rw::psp::bakeStats[4], (unsigned)rw::psp::bakeStats[5],
 		rw::psp::bakeEnabled ? "" : ", off");
 	memset(rw::psp::bakeStats, 0, sizeof(rw::psp::bakeStats));
+	if(rw::psp::envMapEnabled){
+		debug("SHINE models with it drawn %u (%u meshes), %u too far for it (beyond %d m) (per 60 frames)\n",
+			(unsigned)rw::psp::envStats[0], (unsigned)rw::psp::envStats[1], (unsigned)rw::psp::envStats[2], (int)rw::psp::envMapFadeEnd);
+		memset(rw::psp::envStats, 0, sizeof(rw::psp::envStats));
+	}
 }
 
 // Auto quality: a steady 30 fps with as much draw distance as the frame
@@ -1192,6 +2435,68 @@ pspMotionBlurFrame(void)
 static uint32 loopMHz(uint32 n);
 static uint32 setFullClock(const char *when);
 extern uint32 pspCpuMHz;
+// A character within 30 m in front of the camera that wasn't drawn this
+// frame: one log line saying why (again after 5 s if it stays so, or at
+// once when the reason changes). Written for the Malibu's guards, there
+// but not drawn while the player stood at the entrance.
+static void
+pspCheckUndrawnPeds(void)
+{
+	static uint32 lastFrame = ~0u;
+	uint32 frame = CTimer::GetFrameCounter();
+	if(frame == lastFrame || CCutsceneMgr::IsRunning())
+		return;
+	lastFrame = frame;
+	// nothing is drawn while the screen is faded or a menu is up (entering
+	// the Malibu, loading a scene): not checked then, nor in the first second
+	// after (30 frames, the picture settling)
+	if(FrontEndMenuManager.m_bMenuActive || TheCamera.GetScreenFadeStatus() != FADE_0){
+		pspPedDraws.clearSince = frame;
+		return;
+	}
+	if(frame - pspPedDraws.clearSince < 30)
+		return;
+	CPed *player = FindPlayerPed();
+	if(player == nil)
+		return;
+	CVector cam = TheCamera.GetPosition();
+	CVector fwd = TheCamera.GetForward();
+	int n = CPools::GetPedPool()->GetSize();
+	if(n > NUMPEDS) n = NUMPEDS;
+	int lines = 0;
+	for(int i = 0; i < n && lines < 4; i++){
+		CPed *ped = CPools::GetPedPool()->GetSlot(i);
+		if(ped == nil || ped == player)
+			continue;
+		if(pspPedDraws.drawnFrame[i] == frame){
+			pspPedDraws.loggedWhy[i] = 0;
+			continue;
+		}
+		CVector d = ped->GetPosition() - cam;
+		float dist = d.Magnitude();
+		if(dist > 30.0f || dist < 0.5f || DotProduct(d, fwd) < 0.8f * dist)
+			continue;	// (not in front: about 37 degrees around the view's centre)
+		static const char *whys[] = { "", "no model copy", "invisible flag", "in a vehicle (drawn with it, or not at all)",
+			"judged off-screen", "behind an occluder", "never looked at (its sector wasn't scanned)" };
+		int why;
+		if(ped->m_rwObject == nil) why = 1;
+		else if(!ped->bIsVisible) why = 2;
+		else if(ped->bInVehicle) why = 3;
+		else if(!ped->GetIsOnScreen()) why = 4;
+		else why = 6;
+		if(why == pspPedDraws.loggedWhy[i] && frame - pspPedDraws.loggedFrame[i] < 150)
+			continue;
+		pspPedDraws.loggedWhy[i] = why;
+		pspPedDraws.loggedFrame[i] = frame;
+		char b[200];
+		snprintf(b, sizeof(b), "character not drawn: %s (slot %d, %s), %.0f m in front of the camera, area %d (now %d): %s\n",
+			CModelInfo::GetModelInfo(ped->GetModelIndex())->GetModelName(), i,
+			ped->CharCreatedBy == MISSION_CHAR ? "script" : "random", dist, 0, 0, whys[why]);
+		pspLog(b);
+		lines++;
+	}
+}
+
 uint32 pspFrameStartUs;	// when the main loop started this frame
 uint32 pspFrameStartRun;	// CPU time of the main thread then
 // CPU time the main thread has used, microseconds (the rest of a frame's
@@ -1217,6 +2522,11 @@ psCameraShowRaster(RwCamera *camera)
 	static int frames;
 	static uint32 lastTime;
 	uint32 now = sceKernelGetSystemTimeLow();
+	pspCheckUndrawnPeds();
+	pspPedDraws.sum += pspPedDraws.frame;
+	if(pspPedDraws.frame > pspPedDraws.max) pspPedDraws.max = pspPedDraws.frame;
+	pspPedDraws.frames++;
+	pspPedDraws.frame = 0;
 	memoryMaintenance();
 	autoQuality(now);
 	{
@@ -1233,16 +2543,21 @@ psCameraShowRaster(RwCamera *camera)
 	}
 
 	// often enough that a crash loses at most about a second of the log
-	if((frames % 15) == 14)
+	if((frames % 15) == 14 || pspCrashLog)	// (crash_log: lose at most this frame)
 		pspLogFlush();
 	if((++frames % 60) == 0 && pspTune.showFps){
 		// no floating point printing here: newlib formats floats with
 		// software doubles, which cost several % of the CPU
-		psPrintMemory("frame");
+		// With crash_log's every line mode these ~25 lines were ~25 opens,
+		// writes and closes on the Memory Stick: a 200 ms freeze every 2 s.
+		// Now one write at the end of the block.
+		pspLogBatch = true;
+		if(pspLogOn())	// (walks the heap and every model: only for the log)
+			psPrintMemory("frame");
 		{
 			uint8 *csp;
 			asm volatile("move %0, $sp" : "=r"(csp));
-			debug("STACK main thread peak %d KB of 512 KB (now %d KB)\n", pspStackUsedKB(), (int)((stackTop - csp)/1024));
+			debug("STACK main thread peak %d KB of %d KB (now %d KB)\n", pspStackUsedKB(), (int)((stackTop - stackLow + 256)/1024), (int)((stackTop - csp)/1024));
 		}
 		uint32 dt = now - lastTime;
 		if(dt == 0) dt = 1;
@@ -1259,11 +2574,18 @@ psCameraShowRaster(RwCamera *camera)
 				// best of two short runs (an interrupt can land in one)
 				uint32 a = loopMHz(40000), c = loopMHz(40000);
 				pspCpuMHz = a > c ? a : c;
-				// slow: ask for the full clock again (something may have lowered it), every 10 s at most
-				static int sinceSet = 100;
-				if(pspCpuMHz < 260 && ++sinceSet >= 5){
+				// slow: ask for the full clock again (something may have lowered it), every 10 s at most.
+				// Each try stalls the game ~100 ms (two long measuring loops and the
+				// clock change): after two that didn't help (something outside the
+				// game holds the CPU: a plugin), it stops asking.
+				static int sinceSet = 100, useless;
+				if(pspCpuMHz < 260 && useless < 2 && ++sinceSet >= 5){
 					sinceSet = 0;
 					pspCpuMHz = setFullClock("slow, again");
+					if(pspCpuMHz < 260 && ++useless == 2)
+						pspLog("clock: still slow after asking twice more; not asking again (something outside the game holds the CPU)\n");
+					else if(pspCpuMHz >= 260)
+						useless = 0;
 				}
 			}
 			debug("PERF work avg %u.%u ms max %u.%u ms, %u frames over 33 ms, GE wait avg %u.%u ms, longest gap %u.%u ms (%u hitches), verts %u, conversions put off %u, cpu %u MHz, blur %d\n",
@@ -1274,14 +2596,16 @@ psCameraShowRaster(RwCamera *camera)
 		}
 		{
 			// where the player is, to find the place of a crash in the log
-			CPlayerPed *pl = FindPlayerPed();
+			CPlayerPed *pl = pspLogOn() ? FindPlayerPed() : nil;	// (walks the pools: only for the log)
 			if(pl){
 				CVector p = pl->GetPosition();
 				CVehicle *v = FindPlayerVehicle();
-				debug("WHERE player %d %d %d vehicle %d cutscene %d, people %d of %d wanted (%d models), cars %d of %d\n", (int)p.x, (int)p.y, (int)p.z,
+				debug("WHERE player %d %d %d vehicle %d cutscene %d, people %d of %d wanted (%d models, %d in memory), cars %d of %d, characters %d in the world, drawn %d a frame (most %d)\n", (int)p.x, (int)p.y, (int)p.z,
 					v ? v->GetModelIndex() : -1, CCutsceneMgr::IsRunning() ? 1 : 0,
-					(int)CPopulation::ms_nTotalPeds, (int)pspPedsWanted, (int)CStreaming::ms_numVehiclesLoaded,
-					(int)CCarCtrl::NumRandomCars, (int)(CWorld::Players[0].m_nTrafficMultiplier * CCarCtrl::CarDensityMultiplier * pspTune.carDensity * pspDynDensity));
+					(int)CPopulation::ms_nTotalPeds, (int)pspPedsWanted, CStreaming::PspZonePedsInMemory(), CStreaming::PspZonePedsInMemory(),
+					(int)CCarCtrl::NumRandomCars, (int)(CWorld::Players[0].m_nTrafficMultiplier * CCarCtrl::CarDensityMultiplier * pspTune.carDensity * pspDynDensity),
+					CPools::GetPedPool()->GetNoOfUsedSpaces(), pspPedDraws.frames ? pspPedDraws.sum / pspPedDraws.frames : 0, pspPedDraws.max);
+				pspPedDraws.sum = pspPedDraws.max = pspPedDraws.frames = 0;
 				// the traffic's car models: how many are loaded, how many kinds drive around
 				int kinds = 0, seen[16];
 				int n = CPools::GetVehiclePool()->GetSize();
@@ -1302,6 +2626,25 @@ psCameraShowRaster(RwCamera *camera)
 			if(rp::t4Expanded != lastT4){
 				lastT4 = rp::t4Expanded;
 				debug("TEX 4 bit textures made 8 bit: %d, kept (opaque or mipmapped): %d\n", (int)rp::t4Expanded, (int)rp::t4Kept);
+			}
+			static uint32 lastCompact = ~0u;
+			if(rp::compactStats[0] + rp::compactStats[1] != lastCompact){
+				lastCompact = rp::compactStats[0] + rp::compactStats[1];
+				debug("VTX compact: %u models with 16 bit positions, %u with 16 bit UVs, %u KB of vertices saved so far\n",
+					(unsigned)rp::compactStats[0], (unsigned)rp::compactStats[1], (unsigned)(rp::compactStats[2]/1024));
+			}
+			// models the converter made ready for the GE (pspmodel.h)
+			static uint32 lastNative = ~0u;
+			if(rp::nativeStats[0] + rp::nativeStats[2] != lastNative){
+				lastNative = rp::nativeStats[0] + rp::nativeStats[2];
+				debug("MODELS ready for the GE: %u loaded (%u KB), %u of them skinned (%u KB), %u couldn't be (convert the game data again)\n",
+					(unsigned)rp::nativeStats[0], (unsigned)(rp::nativeStats[1]/1024),
+					(unsigned)rp::nativeSkinStats[0], (unsigned)(rp::nativeSkinStats[1]/1024), (unsigned)rp::nativeStats[2]);
+			}
+			static uint32 lastShared = ~0u;
+			if(rp::sharedTexHits != lastShared){
+				lastShared = rp::sharedTexHits;
+				debug("TEX shared: %u reused, %u KB saved so far, %u in the table\n", (unsigned)rp::sharedTexHits, (unsigned)(rp::sharedTexBytesSaved/1024), (unsigned)rp::sharedTexLive);
 			}
 		}
 		{
@@ -1344,18 +2687,50 @@ psCameraShowRaster(RwCamera *camera)
 			nMoving++;
 		lp = line;
 		MS("PROF process: streaming", 16); MS(" scripts", 17); MS(" population", 18); MS(" misc", 21);
-		MS(" world", 19); MS(" (control", 22); MS(" collision", 23);
+		MS(" world", 19); MS(" (anims", 31); MS(" control", 22); MS(" collision", 23);
 		lp += sprintf(lp, ", %d moving, %d peds %d vehicles)", nMoving,
 			CPools::GetPedPool() ? CPools::GetPedPool()->GetNoOfUsedSpaces() : 0,
 			CPools::GetVehiclePool() ? CPools::GetVehiclePool()->GetNoOfUsedSpaces() : 0);
 		MS(" camera/rest", 20);
 		debug("%s\n", line);
+		{
+			// the chase's costs: route searches of chasing cars (and the ones a
+			// kept route saved), collision and shadow triangles looked at
+			char cb[200];
+			uint32 cpm = CTimer::GetCyclesPerMillisecond();
+			snprintf(cb, sizeof(cb), "PROF chase: route searches %u (%u.%u ms), reused %u | triangles a frame: collision %u, shadows %u\n",
+				(unsigned)pspRouteSearches, (unsigned)(pspRouteCycles / cpm), (unsigned)(pspRouteCycles % cpm * 10 / cpm),
+				(unsigned)pspRouteReused, (unsigned)(pspColTris / 60), (unsigned)(pspShadowTris / 60));
+			pspLog(cb);
+			pspRouteSearches = pspRouteReused = pspRouteCycles = pspColTris = pspShadowTris = 0;
+		}
+		pspAudioProfLine(pspAudioGameUs, 60);
+		pspAudioGameUs = 0;
+		{
+			// characters' animations over the window: how many were animated
+			// on screen a frame, how many of them got a pose, crowd mode share
+			PspPedDraws &pd = pspPedDraws;
+			int nf = pd.animFrames > 0 ? pd.animFrames : 1;
+			uint32 geW = PSP_GEWAIT - pd.geWaitMark;
+			debug("PROF characters: animated on screen %d.%d a frame, posed %d.%d, pose skipped %d.%d, crowd mode %d%% of frames"
+			      " | skeletons rebuilt %d.%d, kept %d.%d a frame, %u.%u ms"
+			      " | scene %u.%u ms, GE wait %u.%u ms a frame\n",
+				pd.animated/nf, pd.animated*10/nf%10, pd.posed/nf, pd.posed*10/nf%10,
+				pd.skipped/nf, pd.skipped*10/nf%10, pd.crowdFrames*100/nf,
+				pd.skelRebuilt/nf, pd.skelRebuilt*10/nf%10, pd.skelKept/nf, pd.skelKept*10/nf%10,
+				pd.skelUs/nf/1000, pd.skelUs/nf/100%10,
+				pspProf[2]/60000, pspProf[2]/6000%10, geW/60000, geW/6000%10);
+			pd.animated = pd.posed = pd.skipped = pd.crowdFrames = pd.animFrames = 0;
+			pd.skelRebuilt = pd.skelKept = 0;
+			pd.skelUs = 0;
+			pd.geWaitMark = PSP_GEWAIT;
+		}
 		lp = line;
 		MS("PROF 2d: colour filter", 24); MS(" hud", 25); MS(" (radar", 26); MS(") messages", 27); MS(" fonts", 28);
 		{
 			extern int pspAlphaInserts, pspVisibleEntities;
 			lp += sprintf(lp, " | entities visible %d, sorted alpha %d, draw distance %d, detail %d%%, density %d%%",
-				pspVisibleEntities, pspAlphaInserts/60, (int)pspDynDrawDistance, (int)(pspDynDetail*100.0f + 0.5f),
+				pspVisibleEntities, pspAlphaInserts/60, (int)pspDrawDistanceNow(), (int)(pspDynDetail*100.0f + 0.5f),
 				(int)(pspDynDensity*100.0f + 0.5f));
 			lp += sprintf(lp, ", hud copy %u KB", (unsigned)(rw::psp::overlayBytes/1024));
 			pspAlphaInserts = 0;
@@ -1367,6 +2742,9 @@ psCameraShowRaster(RwCamera *camera)
 		gColPlaneRecalcs = gColPlaneTris = 0;
 		memset(pspProf, 0, sizeof(pspProf));
 		memset(profPrev, 0, sizeof(profPrev));
+		pspLogBatch = false;
+		if(pspLogEveryLine)
+			pspLogFlush();
 	}
 #ifdef LEGACY_MENU_OPTIONS
 	if(FrontEndMenuManager.m_PrefsVsync || FrontEndMenuManager.m_bMenuActive)
@@ -1891,6 +3269,14 @@ loopMHz(uint32 n)
 	return us ? (uint32)((uint64)n0*3/us) : 0;
 }
 uint32 pspCpuMHz = 333;	// measured, every second
+// measured now (the memory counter, when the PERF lines don't measure it)
+uint32
+pspMeasureCpuMHz(void)
+{
+	uint32 a = loopMHz(40000), c = loopMHz(40000);
+	pspCpuMHz = a > c ? a : c;
+	return pspCpuMHz;
+}
 
 // ask for 333/166 every way the firmware offers; returns the measured speed
 static uint32
@@ -1972,11 +3358,17 @@ checkGameFiles(void)
 	if(n == 0)
 		return;
 	char msg[512];
-	snprintf(msg, sizeof(msg),
-		"Game files are missing from this folder:%s%s\n\n"
-		"Copy the data, anim, TEXT and models folders of GTA III "
-		"(and the pspconv output) next to EBOOT.PBP.",
-		missing, n > 6 ? "\n  ..." : "");
+	if(pspOnDisc)
+		snprintf(msg, sizeof(msg),
+			"Game files are missing from the ISO:%s%s\n\n"
+			"Make the ISO again with VCPSPConverter.",
+			missing, n > 6 ? "\n  ..." : "");
+	else
+		snprintf(msg, sizeof(msg),
+			"Game files are missing from this folder:%s%s\n\n"
+			"Copy the data, anim, TEXT and models folders of GTA III "
+			"(and the pspconv output) next to EBOOT.PBP.",
+			missing, n > 6 ? "\n  ..." : "");
 	showErrorAndExit(msg);
 }
 
@@ -2000,7 +3392,14 @@ extern "C" SceUID __real_sceKernelCreateThread(const char *name, SceKernelThread
 extern "C" SceUID
 __wrap_sceKernelCreateThread(const char *name, SceKernelThreadEntry entry, int initPriority, int stackSize, SceUInt attr, SceKernelThreadOptParam *option)
 {
-	return __real_sceKernelCreateThread(name, (SceKernelThreadEntry)cachedAddr((uint32)entry), initPriority, stackSize, attr, option);
+	SceUID th = __real_sceKernelCreateThread(name, (SceKernelThreadEntry)cachedAddr((uint32)entry), initPriority, stackSize, attr, option);
+	if(th < 0){
+		char b[160];
+		snprintf(b, sizeof(b), "thread %s: can't be created (%08x), stack %d KB, %d KB free outside the heap\n",
+			name, (unsigned)th, stackSize/1024, (int)(sceKernelTotalFreeMemSize()/1024));
+		pspLog(b);
+	}
+	return th;
 }
 
 static int realMain(int argc, char *argv[]);
@@ -2024,7 +3423,11 @@ main(int argc, char *argv[])
 		gMainArgc = argc;
 		gMainArgv = argv;
 		SceUID th = __real_sceKernelCreateThread("user_main_cached", (SceKernelThreadEntry)cachedAddr((uint32)cachedMainThread),
+#ifdef PSP_LITE
+			0x20, 64*1024, THREAD_ATTR_USER | THREAD_ATTR_VFPU, NULL);	// (as the main thread's)
+#else
 			0x20, 512*1024, THREAD_ATTR_USER | THREAD_ATTR_VFPU, NULL);
+#endif
 		if(th >= 0 && sceKernelStartThread(th, 0, NULL) >= 0){
 			sceKernelWaitThreadEnd(th, NULL);
 			sceKernelExitGame();
@@ -2040,6 +3443,7 @@ realMain(int argc, char *argv[])
 	RwV2d pos;
 	RwInt32 i;
 	pspMainThread = sceKernelGetThreadId();
+	pspSetupPaths();	// (from an ISO: the data on the disc, the player's files on ms0:)
 
 	{
 		// The Allegrex FPU can trap on invalid operations (0/0, sqrt(-1)...),
@@ -2067,6 +3471,10 @@ realMain(int argc, char *argv[])
 		snprintf(b, sizeof(b), "re3 PSP start: largest heap block %d KB, kernel free %d KB\n",
 			kb, (int)(sceKernelTotalFreeMemSize()/1024));
 		pspLog(b);
+		if(pspOnDisc){
+			snprintf(b, sizeof(b), "started from an ISO: game data on disc0:/PSP_GAME/USRDIR, settings and log in %s\n", pspUserPath(""));
+			pspLog(b);
+		}
 	}
 	pspLoadTune();
 	setupCallbacks();

@@ -84,8 +84,13 @@ Image::allocate(void)
 		this->flags |= 1;
 	}
 	if(this->palette == nil){
-		if(this->depth == 4 || this->depth == 8)
+		if(this->depth == 4 || this->depth == 8){
 			this->palette = rwNewT(uint8, (1 << this->depth)*4, MEMDUR_EVENT | ID_IMAGE);
+			// (colours a palette doesn't use: 0, not what the memory had;
+			// they end up in converted textures)
+			if(this->palette)
+				memset(this->palette, 0, (1 << this->depth)*4);
+		}
 		this->flags |= 2;
 	}
 }
@@ -678,6 +683,7 @@ Image::palettize(int32 depth)
 	uint8 *newpixels;
 	uint32 newstride;
 
+	memset(colors, 0, sizeof(colors));	// (the colours it doesn't make: 0)
 	quant.init();
 	quant.addImage(this);
 	assert(depth <= 8);

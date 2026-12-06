@@ -119,6 +119,11 @@ readSkin(Stream *stream, int32 len, void *object, int32 offset, int32)
 	uint8 header[4];
 	Geometry *geometry = (Geometry*)object;
 
+#if defined(RW_PSP)
+	// (converted for the PSP: the bones only, the weights are in its batches)
+	if(geometry->flags & Geometry::NATIVE)
+		return psp::readNativeSkin(stream, len, object, offset);
+#endif
 	if(geometry->instData){
 		// TODO: function pointers
 		if(geometry->instData->platform == PLATFORM_PS2)

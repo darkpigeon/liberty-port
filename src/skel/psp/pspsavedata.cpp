@@ -25,15 +25,20 @@
 #if __has_include("pspsave_art.h")
 #include "pspsave_art.h"	// the game's icon and background (res/psp-art, not in the source)
 #endif
-namespace rw { namespace psp { void utilityDialog(int (*step)(void)); } }
+namespace rw { namespace psp { void utilityDialog(int (*step)(void)); extern unsigned int vramTexDialogDamage; } }
+extern void pspLog(const char *str);
 
 extern void pspLog(const char *str);
+extern const char *pspUserPath(const char *name);	// (psp.cpp: next to EBOOT.PBP, or ms0:/re3/ from an ISO)
 
 #define SAVE_GAMENAME	"RE3000001"
 #define SAVE_FILENAME	"DATA.BIN"
 #define NUM_SLOTS	8
-#define MAX_SAVE_SIZE	(320*1024)
-#define MIGRATED_MARK	"userfiles/savedata.txt"
+// the save buffer, taken from the heap for each save or load in one piece:
+// a save is 201,828 bytes (197 KB), 220 KB leaves 23 KB to spare and needs
+// 100 KB less of unbroken memory than the old 320 KB
+#define MAX_SAVE_SIZE	(220*1024)
+#define MIGRATED_MARK	pspUserPath("userfiles/savedata.txt")
 
 static void
 logf(const char *fmt, int a, int b)
@@ -46,7 +51,7 @@ logf(const char *fmt, int a, int b)
 static void
 localName(char *out, int slot)	// slot 0..7
 {
-	sprintf(out, "userfiles/GTA3sf%d.b", slot+1);
+	sprintf(out, "%sGTA3sf%d.b", pspUserPath("userfiles/"), slot+1);
 }
 
 static void
@@ -114,6 +119,52 @@ fileExists(const char *path)
 }
 
 void pspSaveDetail(char *out, int size);	// psp.cpp
+
+// Started from an ISO (psp.cpp, pspSetupPaths): the player's files
+// (psp_settings.txt, re3_log.txt, userfiles/) live in a save folder of the
+// game's own next to its slots, RE3000001SYS. The savedata utility makes it,
+// so it has a PARAM.SFO and the game's icon: the XMB lists it as the game's
+// "Settings and log" (and can copy or delete it). out: the folder, with a
+// slash at the end. (Nothing is logged here: the log goes into that folder.)
+bool
+pspSysSaveFolder(char *out, int size)
+{
+	static const char *devs[] = { "ms0:", "ef0:" };	// (ef0: a PSP Go's own memory)
+	for(int pass = 0; pass < 2; pass++){
+		for(int i = 0; i < 2; i++){
+			char path[64];
+			snprintf(path, sizeof(path), "%s/PSP/SAVEDATA/" SAVE_GAMENAME "SYS", devs[i]);
+			SceIoStat st;
+			if(sceIoGetstat(path, &st) >= 0 && FIO_S_ISDIR(st.st_mode)){
+				snprintf(out, size, "%s/", path);
+				return true;
+			}
+		}
+		if(pass == 1)
+			break;
+		static SceUtilitySavedataParam p;
+		static char text[256] __attribute__((aligned(64)));
+		int len = snprintf(text, sizeof(text),
+			"GTA III (liberty-port) started from an ISO keeps its psp_settings.txt,\r\n"
+			"re3_log.txt and userfiles (the menu settings) in this folder.\r\n");
+		initParams(&p, PSP_UTILITY_SAVEDATA_AUTOSAVE, 0);
+		strcpy(p.saveName, "SYS");
+		strcpy(p.fileName, "README.TXT");
+		p.dataBuf = text;
+		p.dataBufSize = len;
+		p.dataSize = len;
+		strcpy(p.sfoParam.title, "GTA III");
+		strcpy(p.sfoParam.savedataTitle, "Settings and log");
+		snprintf(p.sfoParam.detail, sizeof(p.sfoParam.detail),
+			"psp_settings.txt, re3_log.txt and the menu settings of the game started from an ISO or CSO.");
+		p.sfoParam.parentalLevel = 1;
+		p.icon0FileData.buf = (void*)pspSaveIcon0;
+		p.icon0FileData.bufSize = sizeof(pspSaveIcon0);
+		p.icon0FileData.size = sizeof(pspSaveIcon0);
+		runUtility(&p);
+	}
+	return false;
+}
 
 // save title from the save file: a UTF-16 name at offset 4
 static void
@@ -309,7 +360,10 @@ runDialog(void)
 	dlgShutdown = false;
 	if(sceUtilitySavedataInitStart(&dlgParam) < 0)
 		return false;
+	unsigned int damage = rw::psp::vramTexDialogDamage;
 	rw::psp::utilityDialog(dialogStep);
+	if(rw::psp::vramTexDialogDamage != damage)
+		pspLog("VRAM: the save / load screen drew over the textures kept in VRAM (fonts, HUD, particles, generic): they may look wrong now\n");
 	return true;
 }
 
@@ -442,7 +496,7 @@ pspSavedataDelete(int slot)
 void
 pspSavedataSync(void)
 {
-	mkdir("userfiles", 0777);
+	mkdir(pspUserPath("userfiles"), 0777);
 	bool migrated = fileExists(MIGRATED_MARK);
 	void *buf = memalign(64, MAX_SAVE_SIZE);
 	if(buf == NULL)
@@ -543,7 +597,7 @@ pspNewestSaveSlot(void)
 }
 
 // the slot last saved into or loaded from (the game starts with it)
-#define LAST_SLOT_FILE "userfiles/lastslot.txt"
+#define LAST_SLOT_FILE pspUserPath("userfiles/lastslot.txt")
 void
 pspSetLastSlot(int slot)
 {

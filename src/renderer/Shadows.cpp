@@ -21,6 +21,7 @@
 #include "Shadows.h"
 #ifdef PSP
 #include "../skel/psp/psptune.h"
+uint32 pspShadowTris;	// (profiling)
 #endif
 
 #ifdef DEBUGMENU
