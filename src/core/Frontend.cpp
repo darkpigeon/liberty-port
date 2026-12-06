@@ -4789,6 +4789,12 @@ CMenuManager::ProcessButtonPresses(void)
 #endif
 
 	if (optionSelected) {
+#ifdef FIX_BUGS
+		// the row that was selected: an option that opens another page (Graphics)
+		// mustn't then switch the first row of that page (the PSP's Graphics page
+		// starts with Trails, which flipped each time the page was opened)
+		int32 selectedScreen = m_nCurrScreen, selectedOption = m_nCurrOption;
+#endif
 		int option = aScreens[m_nCurrScreen].m_aEntries[m_nCurrOption].m_Action;
 		if ((option == MENUACTION_CHANGEMENU) || (option == MENUACTION_POPULATESLOTS_CHANGEMENU)) {
 			if (strcmp(aScreens[m_nCurrScreen].m_aEntries[m_nCurrOption].m_EntryName, "FEDS_TB") != 0 &&
@@ -5240,6 +5246,9 @@ CMenuManager::ProcessButtonPresses(void)
 #endif
 			}
 		}
+#ifdef FIX_BUGS
+		if (m_nCurrScreen == selectedScreen && m_nCurrOption == selectedOption)
+#endif
 		ProcessOnOffMenuOptions();
 	}
 
@@ -5496,6 +5505,14 @@ CMenuManager::ProcessButtonPresses(void)
 void
 CMenuManager::ProcessOnOffMenuOptions()
 {
+#ifdef FIX_BUGS
+	// one switch a frame: a press that reaches here twice (select and left/
+	// right in the same frame) mustn't switch an option back
+	static uint32 lastFrame = ~0u;
+	if (lastFrame == CTimer::GetFrameCounter())
+		return;
+	lastFrame = CTimer::GetFrameCounter();
+#endif
 	switch (aScreens[m_nCurrScreen].m_aEntries[m_nCurrOption].m_Action) {
 	case MENUACTION_CTRLVIBRATION:
 		m_PrefsUseVibration = !m_PrefsUseVibration;
