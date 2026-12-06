@@ -551,8 +551,8 @@ static const char *tuneHelp =
 	"# fast_hud: 1 = the HUD is redrawn every other frame (saves 2-3 ms per frame), 0 = every frame\n"
 	"# colour_filter: the time-of-day colour grading: 2 = LCS-like (PS2 brightness,\n"
 	"#   default), 3 = exactly the PS2 version's filter (stronger tint), 1 = PC, 0 = off\n"
-	"# motion_blur: trails when driving fast, like LCS: 1 (default), 2 = stronger, 0 = off\n"
-	"#   (Trails in the Display menu is the PC game's own trails effect, separate)\n"
+	"# motion_blur: with Trails on in the menu, extra trails when driving fast, like LCS:\n"
+	"#   1 (default), 2 = stronger, 0 = none (only the PC game's trails). Trails off: no trails\n"
 	"# chase_sounds: 1 = lighter sounds while a police or emergency siren is near (less\n"
 	"#   for the CPU and memory stick): only the nearest siren, no other traffic's engines,\n"
 	"#   footsteps, people's voices (but the 3 nearest cops') or background loops; your\n"
@@ -2452,12 +2452,14 @@ pspTestShots(void)
 	img->destroy();
 }
 
-// The trails, drawn once a frame before the HUD:
-//  - Trails in the Display menu: the PC game's (MBlur.cpp OverlayRender asks
-//    for them each frame: the previous frame tinted with the time cycle's
-//    colour at its alpha, and a white haze), always, as on the PC
-//  - motion_blur in psp_settings.txt: VCS/LCS-like trails that grow with the
-//    speed of the player's vehicle (none on foot, in menus or cutscenes)
+// The trails, drawn once a frame before the HUD, only with Trails on in the
+// menu (off: no trails at all):
+//  - the PC game's (MBlur.cpp OverlayRender asks for them each frame: the
+//    previous frame tinted with the time cycle's colour at its alpha, and a
+//    white haze), always, as on the PC
+//  - and, with motion_blur in psp_settings.txt, VCS/LCS-like trails that
+//    grow with the speed of the player's vehicle (none on foot, in menus or
+//    cutscenes); 0 = only the PC's
 // The stronger of the two is used (one copy of the previous frame).
 static bool trailsAsked;
 static int trailsR, trailsG, trailsB, trailsA, trailsWhite;
@@ -2474,7 +2476,7 @@ pspMotionBlurFrame(void)
 	static float amount;
 	float target = 0.0f;
 	CVehicle *veh = FindPlayerVehicle();
-	if(pspTune.motionBlur && veh && !CCutsceneMgr::IsRunning() && !TheCamera.m_WideScreenOn &&
+	if(CMBlur::BlurOn && pspTune.motionBlur && veh && !CCutsceneMgr::IsRunning() && !TheCamera.m_WideScreenOn &&
 	   !FrontEndMenuManager.m_bMenuActive){
 		// 1 unit per frame is about 180 km/h: from ~70 km/h to full at ~200 km/h
 		float speed = veh->GetMoveSpeed().Magnitude();
