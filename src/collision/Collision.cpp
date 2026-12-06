@@ -610,6 +610,18 @@ CCollision::TestSphereTriangle(const CColSphere &sphere,
 	const CVector &va = verts[tri.a].Get();
 	const CVector &vb = verts[tri.b].Get();
 	const CVector &vc = verts[tri.c].Get();
+#ifdef PSP
+	// big flat ground: lots of triangles in the sphere's plane but far
+	// away from it, reject them by their bounding box before the maths
+	{
+		const float r = sphere.radius;
+		const CVector &p = sphere.center;
+		if(p.x + r < va.x && p.x + r < vb.x && p.x + r < vc.x) return false;
+		if(p.x - r > va.x && p.x - r > vb.x && p.x - r > vc.x) return false;
+		if(p.y + r < va.y && p.y + r < vb.y && p.y + r < vc.y) return false;
+		if(p.y - r > va.y && p.y - r > vb.y && p.y - r > vc.y) return false;
+	}
+#endif
 
 	// calculate two orthogonal basis vectors for the triangle
 	CVector vec2 = vb - va;
@@ -1595,10 +1607,62 @@ CCollision::ProcessLineOfSight(const CColLine &line,
 	}
 
 	CalculateTrianglePlanes(&model);
+#ifdef PSP
+	{
+	// reject triangles whose plane the line doesn't cross before the call
+	const CColTrianglePlane *pl = model.trianglePlanes;
+	const CVector &l0 = newline.p0, &l1 = newline.p1;
+	const float lminx = Min(l0.x, l1.x), lmaxx = Max(l0.x, l1.x);
+	const float lminy = Min(l0.y, l1.y), lmaxy = Max(l0.y, l1.y);
+	// only the grid cells the line passes through (big models)
+	const CColGrid *g = model.GetGrid();
+	int cell = 0, k = 0, kEnd = 0;
+	for(;;){
+		if(g){
+			if(k >= kEnd){
+				for(; cell < g->numCells; cell++){
+					const float *b = g->cellBox[cell];
+					if(lmaxx < b[0] || lminx > b[2] || lmaxy < b[1] || lminy > b[3])
+						continue;
+					if(g->start[cell] < g->start[cell+1])
+						break;
+				}
+				if(cell >= g->numCells)
+					break;
+				k = g->start[cell];
+				kEnd = g->start[cell+1];
+				cell++;
+			}
+			i = g->tris[k++];
+		}else{
+			if(k >= model.numTriangles)
+				break;
+			i = k++;
+		}
+		float d0 = pl[i].normal.x*l0.x + pl[i].normal.y*l0.y + pl[i].normal.z*l0.z - pl[i].dist;
+		float d1 = pl[i].normal.x*l1.x + pl[i].normal.y*l1.y + pl[i].normal.z*l1.z - pl[i].dist;
+		if(d0*d1 > 0.0f) continue;
+		// and those the line passes beside (big flat ground models)
+		{
+			const CColTriangle &t = model.triangles[i];
+			const CVector &a = model.vertices[t.a].Get();
+			const CVector &b = model.vertices[t.b].Get();
+			const CVector &c = model.vertices[t.c].Get();
+			if(lminx > a.x && lminx > b.x && lminx > c.x) continue;
+			if(lmaxx < a.x && lmaxx < b.x && lmaxx < c.x) continue;
+			if(lminy > a.y && lminy > b.y && lminy > c.y) continue;
+			if(lmaxy < a.y && lmaxy < b.y && lmaxy < c.y) continue;
+		}
+		if(ignoreSeeThrough && IsSeeThrough(model.triangles[i].surface)) continue;
+		ProcessLineTriangle(newline, model.vertices, model.triangles[i], model.trianglePlanes[i], point, coldist);
+	}
+	}
+#else
 	for(i = 0; i < model.numTriangles; i++){
 		if(ignoreSeeThrough && IsSeeThrough(model.triangles[i].surface)) continue;
 		ProcessLineTriangle(newline, model.vertices, model.triangles[i], model.trianglePlanes[i], point, coldist);
 	}
+#endif
 
 	if(coldist < mindist){
 		point.point = matrix * point.point;
@@ -2170,9 +2234,44 @@ CCollision::ProcessColModels(const CMatrix &matrixA, CColModel &modelA,
 		if(TestSphereBox(bsphereAB, modelB.boxes[i]))
 			aBoxIndicesB[numBoxesB++] = i;
 	CalculateTrianglePlanes(&modelB);
+#if !defined(VU_COLLISION) && defined(PSP)
+	{
+		// the plane distance rejects almost every triangle: do it here
+		// instead of a function call per triangle
+		const CColTrianglePlane *pl = modelB.trianglePlanes;
+		const float cx = bsphereAB.center.x, cy = bsphereAB.center.y, cz = bsphereAB.center.z;
+		const float r = bsphereAB.radius;
+		const CColGrid *g = modelB.GetGrid();
+		if(g){
+			// only the cells of the grid the sphere reaches
+			for(int c = 0; c < g->numCells; c++){
+				const float *b = g->cellBox[c];
+				if(cx + r < b[0] || cx - r > b[2] || cy + r < b[1] || cy - r > b[3])
+					continue;
+				for(int k = g->start[c]; k < g->start[c+1]; k++){
+					i = g->tris[k];
+					float d = pl[i].normal.x*cx + pl[i].normal.y*cy + pl[i].normal.z*cz - pl[i].dist;
+					if(d > r || d < -r)
+						continue;
+					if(numTrianglesB < MAXNUMTRIS &&
+					   TestSphereTriangle(bsphereAB, modelB.vertices, modelB.triangles[i], pl[i]))
+						aTriangleIndicesB[numTrianglesB++] = i;
+				}
+			}
+		}else
+		for(i = 0; i < modelB.numTriangles; i++){
+			float d = pl[i].normal.x*cx + pl[i].normal.y*cy + pl[i].normal.z*cz - pl[i].dist;
+			if(d > r || d < -r)
+				continue;
+			if(TestSphereTriangle(bsphereAB, modelB.vertices, modelB.triangles[i], pl[i]))
+				aTriangleIndicesB[numTrianglesB++] = i;
+		}
+	}
+#else
 	for(i = 0; i < modelB.numTriangles; i++)
 		if(TestSphereTriangle(bsphereAB, modelB.vertices, modelB.triangles[i], modelB.trianglePlanes[i]))
 			aTriangleIndicesB[numTrianglesB++] = i;
+#endif
 	assert(numSpheresB <= MAXNUMSPHERES);
 	assert(numBoxesB <= MAXNUMBOXES);
 	assert(numTrianglesB <= MAXNUMTRIS);
@@ -2287,6 +2386,10 @@ CCollision::DistToLine(const CVector *l0, const CVector *l1, const CVector *poin
 	return (*point - closest).Magnitude();
 }
 
+#ifdef PSP
+int gColPlaneRecalcs, gColPlaneTris;	// profiling (re3_log.txt)
+#endif
+
 void
 CCollision::CalculateTrianglePlanes(CColModel *model)
 {
@@ -2315,6 +2418,10 @@ CCollision::CalculateTrianglePlanes(CColModel *model)
 		}
 		model->CalculateTrianglePlanes();
 		model->SetLinkPtr(lptr);
+#ifdef PSP
+		gColPlaneRecalcs++;
+		gColPlaneTris += model->numTriangles;
+#endif
 	}
 }
 

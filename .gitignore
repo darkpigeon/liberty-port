@@ -361,3 +361,6 @@ codewarrior/Release/
 codewarrior/Debug/
 
 src/extras/GitSHA1.cpp
+# PSP build
+build-psp/
+res/psp-art/

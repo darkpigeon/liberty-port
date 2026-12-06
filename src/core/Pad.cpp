@@ -597,6 +597,8 @@ void CPad::UpdateMouse()
 		PCTempMouseControllerState.WHEELUP = 1;
 	else if ( state.lZ < 0 )
 		PCTempMouseControllerState.WHEELDN = 1;
+#elif defined RW_PSP
+	// no mouse
 #else
 	if ( !PSGLOBAL(cursorIsInWindow) )
 		return;

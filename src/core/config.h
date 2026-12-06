@@ -31,15 +31,36 @@ enum Config {
 	XTRACOMPSMODELSIZE = 2,
 	TWODFXSIZE = 2000,	// 1210 on PS2
 
+#if defined PSP_LITE
+	MAXVEHICLESLOADED = 8,
+#elif defined PSP
+	// the streamer keeps about 8-10 car models (desiredNumVehiclesLoaded),
+	// the rest of the slots are for mission and ped cars that can't go
+	MAXVEHICLESLOADED = 24,
+#else
 	MAXVEHICLESLOADED = 50, // 70 on mobile
+#endif
 
 	NUMOBJECTINFO = 168, // object.dat
 
 	// Pool sizes
+#if defined PSP
+	// Sony PSP: close to the PS2 sizes (the PS2 game ran in 32 MB)
+	NUMPTRNODES = 27000,
+	NUMENTRYINFOS = 5400,
+#ifdef PSP_LITE
+	NUMPEDS = 60,
+	NUMVEHICLES = 50,
+#else
+	NUMPEDS = 90,
+	NUMVEHICLES = 70,
+#endif
+#else
 	NUMPTRNODES = 30000,  // 26000 on PS2
 	NUMENTRYINFOS = 10000, // 3200 on PS2, 5400 on PC
 	NUMPEDS = 140,        // 90 on PS2
 	NUMVEHICLES = 110,    // 70 on PS2
+#endif
 	NUMBUILDINGS = 5500,  // 4915 on PS2
 	NUMTREADABLES = 1214,
 	NUMOBJECTS = 450,
@@ -157,7 +178,7 @@ enum Config {
 #define GTA_VERSION GTA3_PC_11
 
 // Enable configuration for handheld console ports
-#if defined(__SWITCH__) || defined(PSP2)
+#if defined(__SWITCH__) || defined(PSP2) || defined(PSP)
 	#define GTA_HANDHELD
 #endif
 
@@ -191,6 +212,11 @@ enum Config {
 // once and for all:
 // pc: FINAL & MASTER
 // mobile: FINAL
+
+// PSP release build, no debug tools
+#ifdef PSP
+#define FINAL
+#endif
 
 // MASTER builds must be FINAL
 #ifdef MASTER
@@ -486,6 +512,64 @@ enum Config {
 // names them per process instead
 #ifndef __APPLE__
 	#define USE_UNNAMED_SEM
+#endif
+
+// Sony PSP (333 MHz, 64 MB): small memory footprint, no PC extras.
+// Rendering: librw's PSP backend (vendor/librw/src/psp), audio: audio/sampman_psp.cpp,
+// platform: skel/psp. Runtime settings: psp_settings.txt (skel/psp/psptune.h).
+#ifdef PSP
+	#define USE_UNNAMED_SEM
+#ifdef PSP_LITE
+	#define PSP_STREAMING_MEMORY (10*1024*1024)
+#else
+	#define PSP_STREAMING_MEMORY (20*1024*1024)	// tune: 14-24 MB (with converted data)
+#endif
+	#undef NO_ISLAND_LOADING	// loading all three islands at once doesn't fit
+	#undef GTA_REPLAY		// replay buffers cost too much memory
+	#undef GTA_SCENE_EDIT
+	#undef DEBUGMENU
+	#undef MISSION_SWITCHER
+	#undef RELOADABLES
+	#undef MULTISAMPLING
+	#undef ANISOTROPIC_FILTERING
+	#undef NEW_RENDERER
+	#undef EXTENDED_PIPELINES
+	#undef EXTENDED_COLOURFILTER
+	#undef SCREEN_DROPLETS
+	#undef PS2_ALPHA_TEST		// would draw alpha geometry twice
+	#undef EXTENDED_OFFSCREEN_DESPAWN_RANGE
+	#undef FLUSHABLE_STREAMING	// needs signals
+	#undef ONE_THREAD_PER_CHANNEL
+	#undef AUDIO_CACHE
+	#undef MULTITHREADED_AUDIO
+	#undef PS2_AUDIO_CHANNELS
+	#undef PS2_AUDIO_PATHS		// the PC's WAV/MP3 files are used
+	#undef AUDIO_OAL_USE_MPG123
+	#undef AUDIO_OAL_USE_OPUS
+	#undef OPUS_AUDIO_PATHS
+	#undef OPUS_SFX
+	#undef USE_DEBUG_SCRIPT_LOADER
+	#undef USE_ADVANCED_SCRIPT_DEBUG_OUTPUT	// a sprintf for every script command
+	#undef USE_BASIC_SCRIPT_DEBUG_OUTPUT
+	#undef DETECT_JOYSTICK_MENU
+	#undef DETECT_PAD_INPUT_SWITCH
+	#undef XINPUT
+	#undef PAD_VIBRATION
+	#undef CUTSCENE_BORDERS_SWITCH
+	#undef DEFAULT_NATIVE_RESOLUTION
+	#undef DISABLE_VSYNC_ON_TEXTURE_CONVERSION
+	#undef USE_TXD_CDIMAGE		// textures are converted on the PC instead (pspconv)
+	#undef DRAW_GAME_VERSION_TEXT
+	#undef DISABLE_LOADING_SCREEN	// the loading screen is drawn, at most every 100 ms
+	#undef USE_MY_DOCUMENTS		// saves: the PSP's Saved Data Utility
+	#undef MISSION_REPLAY		// mobile feature: saves at every mission start
+	#define AUDIO_PSP		// audio/sampman_psp.cpp: software mixer + ME mp3 decoding
+	#ifdef PSP_LITE
+	#define ANIM_COMPRESSION	// PSP-1000: keep animations compressed, unpack the ones in use
+	#endif
+	#undef EXTERNAL_3D_SOUND	// the game computes volume/pan itself, like the PS2
+	#undef AUDIO_REVERB
+	#undef AUDIO_REFLECTIONS
 #endif
 
 #endif // VANILLA_DEFINES

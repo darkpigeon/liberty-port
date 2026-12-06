@@ -55,7 +55,7 @@ int32 CControllerConfigManager::GetJoyButtonJustDown()
 		if (m_NewState.rgbButtons[i] & 0x80 && !(m_OldState.rgbButtons[i] & 0x80))
 			return i + 1;
 	}
-#elif defined RW_GL3
+#elif defined RW_GL3 || defined RW_PSP
 	// a mapped pad is read raw and never bound
 	if (m_NewState.isGamepad)
 		return 0;
@@ -2360,7 +2360,7 @@ wchar *CControllerConfigManager::GetControllerSettingTextJoystick(e_ControllerAc
 {
 	if (m_aSettings[action][JOYSTICK].m_Key == 0) 
 		return NULL;
-#ifdef RW_GL3
+#if defined RW_GL3 || defined RW_PSP
 	if (m_NewState.isGamepad)
 		return NULL;
 #endif
@@ -2782,7 +2782,7 @@ void CControllerConfigManager::UpdateJoyButtonState(int32 padnumber)
 		else
 			m_aButtonStates[i] = false;
 	}
-#elif defined RW_GL3
+#elif defined RW_GL3 || defined RW_PSP
 	for (int32 i = 0; i < Min(m_NewState.numButtons, MAX_BUTTONS); i++) {
 		m_aButtonStates[i] = m_NewState.buttons[i];
 	}

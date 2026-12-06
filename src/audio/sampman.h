@@ -194,6 +194,9 @@ public:
 	uint32 GetSampleLength         (uint32 nSample);
 	
 	bool8 UpdateReverb(void);
+#ifdef AUDIO_PSP
+	void  UpdateReverb(uint8 volL, uint8 volR, uint8 depth, uint8 delay, uint8 feedback) { }	// PS2 style reverb: none on the PSP
+#endif
 	
 	void  SetChannelReverbFlag    (uint32 nChannel, bool8 nReverbFlag);
 	bool8 InitialiseChannel       (uint32 nChannel, uint32 nSfx, uint8 nBank);
@@ -220,7 +223,7 @@ public:
 	void  SetStreamedVolumeAndPan(uint8 nVolume, uint8 nPan, bool8 nEffectFlag, uint8 nStream = 0);
 	int32 GetStreamedFileLength                                                (uint8 nStream = 0);
 	bool8 IsStreamPlaying                                                      (uint8 nStream = 0);
-#ifdef AUDIO_OAL
+#if defined(AUDIO_OAL) || defined(AUDIO_PSP)
 	void  Service(void);
 #endif
 	bool8 InitialiseSampleBanks(void);

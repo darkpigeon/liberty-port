@@ -21,6 +21,10 @@
 #include "SpecialFX.h"
 #include "Garages.h"
 #include "Pickups.h"
+#ifdef PSP
+bool pspScriptInMission;
+uint8 pspBlipFromMission[NUMRADARBLIPS];	// for the GPS (skel/psp/pspgps.cpp)
+#endif
 
 #define RADAR_ARROW_SIZE 8.0f
 #define MAP_ARROW_SIZE 16.0f
@@ -1210,7 +1214,7 @@ CRadar::LoadTextures()
 					|| (x2 < 1 && y2 == 1)) // one pixel on each side of second to first/last line is transparent
 					pixels[x + y * 16] = 0;
 				else if((x2 == 2 && y2 >= 2)|| (y2 == 2 && x2 >= 2) )// colored square inside
-#ifdef RW_GL3
+#if defined RW_GL3 || defined RW_PSP
 					pixels[x + y * 16] = WAYPOINT_R | (WAYPOINT_G << 8) | (WAYPOINT_B << 16) | (255 << 24);
 #else
 					pixels[x + y * 16] = WAYPOINT_B | (WAYPOINT_G << 8) | (WAYPOINT_R << 16) | (255 << 24);
@@ -1293,6 +1297,9 @@ int CRadar::SetCoordBlip(eBlipType type, CVector pos, int32 color, eBlipDisplay 
 	ms_RadarTrace[nextBlip].m_wScale = 1;
 	ms_RadarTrace[nextBlip].m_eBlipDisplay = display;
 	ms_RadarTrace[nextBlip].m_eRadarSprite = RADAR_SPRITE_NONE;
+#ifdef PSP
+	pspBlipFromMission[nextBlip] = pspScriptInMission;
+#endif
 	return CRadar::GetNewUniqueBlipIndex(nextBlip);
 }
 
@@ -1316,6 +1323,9 @@ int CRadar::SetEntityBlip(eBlipType type, int32 handle, int32 color, eBlipDispla
 	ms_RadarTrace[nextBlip].m_wScale = 1;
 	ms_RadarTrace[nextBlip].m_eBlipDisplay = display;
 	ms_RadarTrace[nextBlip].m_eRadarSprite = RADAR_SPRITE_NONE;
+#ifdef PSP
+	pspBlipFromMission[nextBlip] = pspScriptInMission;
+#endif
 	return GetNewUniqueBlipIndex(nextBlip);
 }
 

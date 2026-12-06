@@ -7,6 +7,22 @@
 #include "ColPoint.h"
 #include "ColTriangle.h"
 
+#ifdef PSP
+// PSP: the triangles of a big collision model sorted into the cells of a
+// grid over its x/y extent, so a car or a wheel only tests the triangles
+// near it instead of the whole ground model
+#define COLGRID_MAX 8
+struct CColGrid
+{
+	int32 numCells;
+	int32 numTris;	// what it was made for (the model may change)
+	void *triangles;
+	float cellBox[COLGRID_MAX*COLGRID_MAX][4];	// x/y bounds of the cell's triangles
+	uint16 start[COLGRID_MAX*COLGRID_MAX+1];
+	uint16 tris[1];	// (numTriangles)
+};
+#endif
+
 struct CColModel
 {
 	CColSphere boundingSphere;
@@ -32,6 +48,14 @@ struct CColModel
 	CLink<CColModel*> *GetLinkPtr(void);
 	void SetLinkPtr(CLink<CColModel*>*);
 	void GetTrianglePoint(CVector &v, int i) const;
+#ifdef PSP
+	CColGrid *GetGrid(void) const {
+		if(trianglePlanes == nil) return nil;
+		CColGrid *g = *(CColGrid**)((uint8*)trianglePlanes - 16);
+		return g && g->numTris == numTriangles && g->triangles == (void*)triangles ? g : nil;
+	}
+	CColGrid *BuildGrid(void);
+#endif
 
 	CColModel& operator=(const CColModel& other);
 };

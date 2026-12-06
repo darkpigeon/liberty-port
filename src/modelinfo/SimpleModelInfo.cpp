@@ -92,21 +92,56 @@ CSimpleModelInfo::SetLodDistances(float *dist)
 void
 CSimpleModelInfo::IncreaseAlpha(void)
 {
+#ifdef PSP
+	// no fading on the PSP: alpha blended world objects are expensive to
+	// draw (sorted, material colours rewritten), so objects just appear
+	m_alpha = 0xFF;
+	return;
+#endif
 	if(m_alpha >= 0xEF)
 		m_alpha = 0xFF;
 	else
 		m_alpha += 0x10;
 }
 
+#ifdef PSP
+// lod_scale makes detailed models switch to their low detail version
+// sooner. Big ones would then show their closed low detail box while
+// you're already next to them: never switch closer than the model's own
+// size plus a margin.
+static inline float
+ScaledLodDistance(CSimpleModelInfo *mi, float d)
+{
+	float r = d * TheCamera.LODDistMultiplier;
+	CColModel *col = mi->GetColModel();
+	if(col){
+		float m = col->boundingSphere.radius + 30.0f;
+		if(m > d) m = d;
+		if(r < m) r = m;
+	}
+	return r;
+}
+#define LODDIST(d) ScaledLodDistance(this, d)
+#else
+#define LODDIST(d) ((d) * TheCamera.LODDistMultiplier)
+#endif
+
 float
 CSimpleModelInfo::GetLodDistance(int i)
 {
-	return m_lodDistances[i] * TheCamera.LODDistMultiplier;
+	return LODDIST(m_lodDistances[i]);
 }
 
 float
 CSimpleModelInfo::GetNearDistance(void)
 {
+#ifdef PSP
+	// a low detail model hides exactly where its detailed model ends,
+	// including the PSP's size minimum (otherwise both were drawn in between:
+	// overdraw and the two fighting in the depth buffer)
+	if(m_isBigBuilding && GetRelatedModel())
+		return GetRelatedModel()->GetLargestLodDistance();
+#endif
 	return m_lodDistances[2] * TheCamera.LODDistMultiplier;
 }
 
@@ -118,7 +153,7 @@ CSimpleModelInfo::GetLargestLodDistance(void)
 		d = m_lodDistances[m_numAtomics-1];
 	else
 		d = m_lodDistances[m_firstDamaged-1];
-	return d * TheCamera.LODDistMultiplier;
+	return LODDIST(d);
 }
 
 RpAtomic*
@@ -129,7 +164,7 @@ CSimpleModelInfo::GetAtomicFromDistance(float dist)
 	if(m_isDamaged)
 		i = m_firstDamaged;
 	for(; i < m_numAtomics; i++)
-		if(dist < m_lodDistances[i] * TheCamera.LODDistMultiplier)
+		if(dist < LODDIST(m_lodDistances[i]))
 			return m_atomics[i];
 	return nil;
 }
@@ -159,7 +194,13 @@ CSimpleModelInfo::SetupBigBuilding(void)
 		FindRelatedModel();
 		related = GetRelatedModel();
 		if(related)
+#ifdef PSP
+			// the plain distance (GetLargestLodDistance has a minimum on the PSP)
+			m_lodDistances[2] = related->m_firstDamaged == 0 || related->m_isDamaged ?
+				related->m_lodDistances[related->m_numAtomics-1] : related->m_lodDistances[related->m_firstDamaged-1];
+#else
 			m_lodDistances[2] = related->GetLargestLodDistance()/TheCamera.LODDistMultiplier;
+#endif
 		else
 #ifdef FIX_BUGS
 		if(toupper(m_name[0]) == 'L' && toupper(m_name[1]) == 'O' && toupper(m_name[2]) == 'D')

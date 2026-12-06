@@ -9,6 +9,10 @@
 #include "Renderer.h"
 #include "Camera.h"
 #include "VisibilityPlugins.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+int pspAlphaInserts;	// profiling (re3_log.txt)
+#endif
 #include "World.h"
 #include "custompipes.h"
 #include "MemoryHeap.h"
@@ -199,6 +203,9 @@ CVisibilityPlugins::InsertEntityIntoSortedList(CEntity *e, float dist)
 	AlphaObjectInfo item;
 	item.entity = e;
 	item.sort = dist;
+#ifdef PSP
+	pspAlphaInserts++;
+#endif
 #ifdef NEW_RENDERER
 	if(gbNewRenderer && e->IsBuilding())
 		return !!m_alphaBuildingList.InsertSorted(item);
@@ -251,6 +258,21 @@ CVisibilityPlugins::SetRenderWareCamera(RwCamera *camera)
         ms_pedLod0Dist = sq(25.0f * TheCamera.LODDistMultiplier);
         ms_pedLod1Dist = sq(60.0f * TheCamera.LODDistMultiplier);
         ms_pedFadeDist = sq(70.0f * TheCamera.LODDistMultiplier);
+#ifdef PSP
+	// LCS style: cars switch to their low detail model (_vlo) much
+	// sooner, small parts (handles, lights...) facing away are skipped
+	// sooner and far cars and people stop being drawn sooner
+	if(ms_cullCompsDist < 1000000.0f)
+		ms_cullCompsDist = sq(12.0f);
+	ms_vehicleLod0Dist = sq(30.0f);
+	ms_vehicleLod1Dist = sq(75.0f);
+	ms_vehicleFadeDist = sq(85.0f);
+	ms_bigVehicleLod0Dist = sq(35.0f);
+	ms_bigVehicleLod1Dist = sq(110.0f);
+	ms_pedLod0Dist = sq(20.0f);
+	ms_pedLod1Dist = sq(40.0f);
+	ms_pedFadeDist = sq(50.0f);
+#endif
 }
 
 RpMaterial*
@@ -315,8 +337,17 @@ CVisibilityPlugins::RenderFadingEntities(void)
 			RenderFadingAtomic((RpAtomic*)e->m_rwObject, node->item.sort);
 			POP_RENDERGROUP();
 			e->bImBeingRendered = false;
-		}else
+		}else{
+#ifdef PSP
+			extern unsigned int pspSlowestEntityUs; extern int pspSlowestEntity;
+			unsigned int t0 = pspTimeUs();
 			CRenderer::RenderOneNonRoad(e);
+			unsigned int dt = pspTimeUs() - t0;
+			if(dt > pspSlowestEntityUs){ pspSlowestEntityUs = dt; pspSlowestEntity = e->GetModelIndex(); }
+#else
+			CRenderer::RenderOneNonRoad(e);
+#endif
+		}
 
 #ifdef EXTRA_MODEL_FLAGS
 		if(mi->m_bIsTree)
