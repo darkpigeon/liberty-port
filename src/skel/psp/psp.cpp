@@ -3663,6 +3663,15 @@ realMain(int argc, char *argv[])
 					// Like Liberty City Stories: straight into the last save made
 					// or loaded, no menu. Holding L while the game starts shows
 					// the main menu instead.
+					// No demo mode on the PSP. CGame::bDemoMode starts on and is
+					// only switched off once the pad code has seen a controller
+					// (the menu does that at start-up); while it's on, a game
+					// clock past 3.5 minutes restarts the game. A loaded save's
+					// clock is far past that, so going straight into the save
+					// restarted into a new game on its first frames (unless the
+					// start was slow enough, with crash_log = 2, for the pad
+					// code to have run first).
+					CGame::bDemoMode = false;
 					SceCtrlData cp;
 					memset(&cp, 0, sizeof(cp));
 					sceCtrlSetSamplingCycle(0);
