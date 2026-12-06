@@ -78,7 +78,24 @@ initParams(SceUtilitySavedataParam *p, int mode, int slot)
 static int
 runUtility(SceUtilitySavedataParam *p)
 {
-	int r = sceUtilitySavedataInitStart(p);
+	// The utility can't start while the previous one is still shutting
+	// down, or right at start-up before the system is ready for it: wait
+	// for it to be idle and try again a few times (a refused start was taken
+	// for "no save", and the game's copy of that save was deleted)
+	for(int i = 0; i < 120; i++){	// up to 2 s
+		int st = sceUtilitySavedataGetStatus();
+		if(st == PSP_UTILITY_DIALOG_NONE || st == PSP_UTILITY_DIALOG_FINISHED || st < 0)
+			break;
+		sceDisplayWaitVblankStart();
+	}
+	int r = -1;
+	for(int attempt = 0; attempt < 6; attempt++){
+		r = sceUtilitySavedataInitStart(p);
+		if(r >= 0)
+			break;
+		logf("savedata: the utility didn't start (%08x), trying again%.0d\n", r, 0);
+		sceKernelDelayThread(200*1000);
+	}
 	if(r < 0)
 		return r;
 	bool shutdown = false;
@@ -91,7 +108,7 @@ runUtility(SceUtilitySavedataParam *p)
 				sceUtilitySavedataShutdownStart();
 				shutdown = true;
 			}
-		}else if(st == PSP_UTILITY_DIALOG_NONE && shutdown)
+		}else if((st == PSP_UTILITY_DIALOG_NONE || st == PSP_UTILITY_DIALOG_FINISHED) && shutdown)
 			break;
 		else if(st < 0)
 			return st;
@@ -537,10 +554,14 @@ pspSavedataSync(void)
 			}
 			logf("savedata: slot %d loaded (%d bytes)\n", slot+1, (int)p.dataSize);
 		}else if(fileExists(path)){
-			if(migrated){
-				// deleted in the XMB
+			if(migrated && (unsigned)r == 0x80110327u){
+				// (SCE_UTILITY_SAVEDATA_ERROR_LOAD_NO_DATA) deleted in the XMB
 				remove(path);
 				logf("savedata: slot %d gone, removed local copy (%08x)\n", slot+1, r);
+			}else if(migrated){
+				// any other error (busy, not ready): the game's copy stays
+				// and is used as it is
+				logf("savedata: slot %d couldn't be read (%08x), the game's copy is kept\n", slot+1, r);
 			}else{
 				// first run with savedata support: move the old save over
 				int size;

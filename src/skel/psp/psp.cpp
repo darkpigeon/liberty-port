@@ -331,7 +331,6 @@ static bool gotChaseSoundLimit;
 int pspDeadBodyLimit = 12;	// dead_body_limit: most dead characters lying around (Population.cpp; 0: no limit)
 static bool gotDeadBodyLimit;
 static int pspVectorUnit = 1;
-static int autoLoadSlot;
 int pspAudioLog;	// testing aid: autostart.txt "audiolog"
 static int pspTestHoldR;
 static int pspTestHoldRight;
@@ -3640,7 +3639,9 @@ realMain(int argc, char *argv[])
 					memset(&cp, 0, sizeof(cp));
 					sceCtrlSetSamplingCycle(0);
 					sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
-					sceCtrlPeekBufferPositive(&cp, 1);
+					// a fresh sample (waits for the next one), not whatever the
+					// buffer held from before sampling was set up
+					sceCtrlReadBufferPositive(&cp, 1);
 					bool menuWanted = !!(cp.Buttons & PSP_CTRL_LTRIGGER);
 					PcSaveHelper.PopulateSlotInfo();
 					// (GTA III's Slots[] is numbered from 1: slot s, 0..7, is
@@ -3660,17 +3661,33 @@ realMain(int argc, char *argv[])
 								newest = s;	// (any good one, if the dates can't tell)
 						as = newest;
 					}
+					// checked now, before the game starts, as the menu's Load does
+					// (CheckSlotDataValid also names the file to load)
+					bool saveGood = as >= 0 && !menuWanted && CheckSlotDataValid(as);
 					{
-						char b[96];
+						char b[128];
 						snprintf(b, sizeof(b), "BOOT last save: slot %d, L %s\n", as + 1,
-							menuWanted ? "held: menu" : as < 0 ? "not held, no save: menu" : "not held: loading it");
+							menuWanted ? "held: menu" : as < 0 ? "not held, no save: menu" :
+							saveGood ? "not held: loading it" : "not held, the save didn't check out: menu");
 						pspLog(b);
+						// (also when there's no log: what start-up chose and why)
+						FILE *bf = fopen(pspUserPath("userfiles/boot.txt"), "w");
+						if(bf){
+							fputs(b, bf);
+							fclose(bf);
+						}
 					}
-					if(as >= 0 && !menuWanted){
-						FrontEndMenuManager.m_nCurrSaveSlot = as;
-						autoLoadSlot = as + 1;
-						gGameState = GS_INIT_PLAYING_GAME;
-						TRACE("gGameState = GS_INIT_PLAYING_GAME;");
+					if(saveGood){
+						// the same steps as loading from the menu at start-up
+						FrontEndMenuManager.m_nCurrSaveSlot = as;	// (remembered as the last slot once loaded)
+						FrontEndMenuManager.m_bWantToLoad = true;
+						b_FoundRecentSavedGameWantToLoad = true;
+						FrontEndMenuManager.m_bWantToRestart = true;
+						InitialiseGame();
+						FrontEndMenuManager.m_bGameNotLoaded = false;
+						gGameState = GS_PLAYING_GAME;
+						TRACE("gGameState = GS_PLAYING_GAME;");
+						pspCpuMHz = setFullClock("game start");
 						break;
 					}
 					LoadingScreen(nil, nil, "loadsc0");
@@ -3699,18 +3716,6 @@ realMain(int argc, char *argv[])
 				case GS_INIT_PLAYING_GAME:
 					InitialiseGame();
 					FrontEndMenuManager.m_bGameNotLoaded = false;
-					if(autoLoadSlot){
-						// load the save like the menu does (restart + load)
-						FrontEndMenuManager.m_nCurrSaveSlot = autoLoadSlot - 1;	// (remembered as the last slot once loaded)
-						if(CheckSlotDataValid(autoLoadSlot - 1)){	// sets the file name to load
-							FrontEndMenuManager.m_bWantToLoad = true;
-							b_FoundRecentSavedGameWantToLoad = true;
-							FrontEndMenuManager.m_bWantToRestart = true;
-							pspLog("BOOT restarting to load the save\n");
-						}else
-							pspLog("BOOT the save didn't check out: new game\n");
-						autoLoadSlot = 0;
-					}
 					gGameState = GS_PLAYING_GAME;
 					TRACE("gGameState = GS_PLAYING_GAME;");
 					pspCpuMHz = setFullClock("game start");
