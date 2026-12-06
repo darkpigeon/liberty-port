@@ -15,4 +15,7 @@ public:
 	static void MotionBlurRender(RwCamera *cam, uint32 red, uint32 green, uint32 blue, uint32 blur, int32 type, uint32 bluralpha);
 	static void OverlayRender(RwCamera *cam, RwRaster *raster, RwRGBA color, int32 type, int32 bluralpha);
 	static void RenderTrail(RwIm2DVertex *quad, RwRaster *ghost, const float *keep, const float *pass, const float *white, float strength);
+#ifdef PSP
+	static void Ps2ColourFilter(RwCamera *cam, int r, int g, int b, bool exact);
+#endif
 };

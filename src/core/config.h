@@ -552,7 +552,6 @@ enum Config {
 	#undef USE_ADVANCED_SCRIPT_DEBUG_OUTPUT	// a sprintf for every script command
 	#undef USE_BASIC_SCRIPT_DEBUG_OUTPUT
 	#undef DETECT_JOYSTICK_MENU
-	#undef DETECT_PAD_INPUT_SWITCH
 	#undef XINPUT
 	#undef PAD_VIBRATION
 	#undef CUTSCENE_BORDERS_SWITCH

@@ -254,7 +254,7 @@ extern RwBool
 RsInputDeviceAttach(RsInputDeviceType inputDevice,
 					RsInputEventHandler inputEventHandler);
 
-#ifdef _WIN32
+#if defined _WIN32 || defined PSP
 extern RwUInt32    
 #else
 extern double

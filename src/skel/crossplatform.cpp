@@ -182,6 +182,21 @@ int _caserename(const char *old_filename, const char *new_filename)
 // Returned string should freed manually (if exists)
 char* casepath(char const* path, bool checkPathFirst)
 {
+#ifdef PSP
+    // The memory stick is case insensitive, only the slashes need fixing
+    {
+        bool hasBackslash = strchr(path, '\\') != nil;
+        if (checkPathFirst && !hasBackslash && access(path, F_OK) != -1)
+            return nil;
+        char* out = strdup(path);
+        for (char* q = out; *q; q++)
+            if (*q == '\\') *q = '/';
+        size_t n = strlen(out);
+        while (n > 0 && out[n-1] == ' ')
+            out[--n] = '\0';
+        return out;
+    }
+#endif
     if (checkPathFirst && access(path, F_OK) != -1) {
         // File path is correct
         return nil;

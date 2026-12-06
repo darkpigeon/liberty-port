@@ -29,6 +29,8 @@ uint32 _nCyclesPerMS = 1;
 LARGE_INTEGER _oldPerfCounter;
 LARGE_INTEGER perfSuspendCounter;
 #define RsTimerType uint32
+#elif defined PSP
+#define RsTimerType uint32	// integer ms, no software doubles
 #else
 #define RsTimerType double
 #endif

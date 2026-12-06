@@ -34,6 +34,45 @@
 #include "Zones.h"
 #include "Wanted.h"
 
+#ifdef PSP
+static const char*
+GetObjectName(int model)
+{
+	CBaseModelInfo *mi = CModelInfo::GetModelInfo(model);
+	return mi ? mi->GetModelName() : "?";
+}
+// A mission script waits for a model with HAS_MODEL_LOADED in a loop, often
+// with the screen faded to black (after a cutscene). When memory ran short
+// the request can get lost (the model or its txd unloaded again before it
+// was used), and then the script waits forever on a black screen: ask for
+// the model again, and if it still doesn't come, load it right away.
+static bool
+pspScriptModelLoaded(int model, int flags)
+{
+	if(CStreaming::HasModelLoaded(model))
+		return true;
+	static int waitModel = -1, waitChecks;
+	if(model != waitModel){
+		waitModel = model;
+		waitChecks = 0;
+	}
+	waitChecks++;
+	CStreamingInfo *si = &CStreaming::ms_aInfoForModel[model];
+	if(si->m_loadState == STREAMSTATE_NOTLOADED){
+		debug("script waits for model %d (%s), not requested any more: requesting it again\n", model, GetObjectName(model));
+		CStreaming::RequestModel(model, flags);
+	}else if(waitChecks == 90 || waitChecks % 300 == 0){
+		// three seconds and still not there: load everything requested now
+		debug("script waits for model %d (%s) state %d for %d checks: loading it now\n", model,
+			GetObjectName(model), si->m_loadState, waitChecks);
+		extern void pspEnsureFreeMemory(int minKB);
+		pspEnsureFreeMemory(3*1024);
+		CStreaming::LoadAllRequestedModels(false);
+	}
+	return CStreaming::HasModelLoaded(model);
+}
+#endif
+
 int8 CRunningScript::ProcessCommands500To599(int32 command)
 {
 	switch (command) {
@@ -676,7 +715,11 @@ int8 CRunningScript::ProcessCommands500To599(int32 command)
 	case COMMAND_HAS_SPECIAL_CHARACTER_LOADED:
 	{
 		CollectParameters(&m_nIp, 1);
+#ifdef PSP
+		UpdateCompareFlag(pspScriptModelLoaded(MI_SPECIAL01 + ScriptParams[0] - 1, STREAMFLAGS_DEPENDENCY | STREAMFLAGS_SCRIPTOWNED));
+#else
 		UpdateCompareFlag(CStreaming::HasSpecialCharLoaded(ScriptParams[0] - 1));
+#endif
 		return 0;
 	}
 	case COMMAND_FLASH_CAR:
@@ -760,7 +803,11 @@ int8 CRunningScript::ProcessCommands500To599(int32 command)
 		int model = ScriptParams[0];
 		if (model < 0)
 			model = CTheScripts::UsedObjectArray[-model].index;
+#ifdef PSP
+		UpdateCompareFlag(pspScriptModelLoaded(model, STREAMFLAGS_DEPENDENCY | STREAMFLAGS_SCRIPTOWNED));
+#else
 		UpdateCompareFlag(CStreaming::HasModelLoaded(model));
+#endif
 		return 0;
 	}
 	case COMMAND_MARK_MODEL_AS_NO_LONGER_NEEDED:

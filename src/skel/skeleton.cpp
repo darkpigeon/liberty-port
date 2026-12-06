@@ -20,14 +20,21 @@ static RwBool               DefaultVideoMode = TRUE;
 
 RsGlobalType                RsGlobal;
 
-#ifdef _WIN32
+#if defined _WIN32 || defined PSP
 RwUInt32    
 #else
 double
 #endif
 RsTimer(void)
 {
+#ifdef PSP
+	// integer milliseconds: the double version costs software floating
+	// point (the PSP FPU is single precision) and is called often per frame
+	extern RwUInt32 psTimerMS(void);
+	return psTimerMS();
+#else
 	return psTimer();
+#endif
 }
 
 
@@ -458,6 +465,12 @@ RsRwInitialize(void *displayID)
 	RsEventHandler(rsREGISTERIMAGELOADER, nil);
 
 	psNativeTextureSupport();
+#ifdef PSP
+	// every texture is in a TXD: a texture a model asks for that isn't in its
+	// TXD would otherwise be searched for as an image file on the memory
+	// stick (about 30 ms of waiting per texture while the game streams)
+	rw::Texture::setLoadTextures(false);
+#endif
 
 	RwTextureSetMipmapping(FALSE);
 	RwTextureSetAutoMipmapping(FALSE);

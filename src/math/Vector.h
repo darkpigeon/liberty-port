@@ -126,4 +126,8 @@ class CMatrix;
 
 CVector Multiply3x3(const CMatrix &mat, const CVector &vec);
 CVector Multiply3x3(const CVector &vec, const CMatrix &mat);
+#ifdef PSP
+inline CVector operator*(const CMatrix &mat, const CVector &vec);	// in Matrix.h, called a lot by the collision code
+#else
 CVector operator*(const CMatrix &mat, const CVector &vec);
+#endif

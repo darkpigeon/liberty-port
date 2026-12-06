@@ -11,6 +11,9 @@
 #include "Timer.h"
 #include "Camera.h"
 #include "MBlur.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#endif
 #include "postfx.h"
 
 // Originally taken from RW example 'mblur'
@@ -29,6 +32,11 @@ extern "C" D3DCAPS8 _RwD3D8DeviceCaps;
 RwBool
 CMBlur::MotionBlurOpen(RwCamera *cam)
 {
+#ifdef PSP
+	// no copy of the screen (VRAM is tight): the GE backend does the trails
+	BlurOn = false;
+	return TRUE;
+#endif
 #ifdef EXTENDED_COLOURFILTER
 	CPostFX::Open(cam);
 	return TRUE;
@@ -212,9 +220,13 @@ CMBlur::MotionBlurRender(RwCamera *cam, uint32 red, uint32 green, uint32 blue, u
 #else
 	PUSH_RENDERGROUP("CMBlur::MotionBlurRender");
 	RwRGBA color = { (RwUInt8)red, (RwUInt8)green, (RwUInt8)blue, (RwUInt8)blur };
-#ifdef GTA_PS2
+#if defined(GTA_PS2)
 	if( pFrontBuffer )
 		OverlayRender(cam, pFrontBuffer, color, type, bluralpha);
+#elif defined(PSP)
+	// no copy of the screen on the PSP: the trails are done by the GE
+	// backend (rw::psp::motionBlur, skel/psp/psp.cpp pspMotionBlurFrame)
+	OverlayRender(cam, nil, color, type, bluralpha);
 #else
 	if(BlurOn){
 		if(pFrontBuffer){
@@ -294,6 +306,85 @@ CMBlur::RenderTrail(RwIm2DVertex *quad, RwRaster *ghost, const float *keep, cons
 	RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDINVSRCALPHA);
 }
 
+#ifdef PSP
+// The PS2 colour filter: five rounds of  c = d*(1-a) + c*2f*a + 2*c*f  with
+// the time cycle's blur colour f and a = 30/255. That's linear in the screen
+// colour, so it is one gain per channel, which the GE applies without reading
+// the screen into a texture:
+//   gain > 1: a flat quad of colour (gain-1) with blending src*dst + dst
+//   gain < 1: a flat quad of colour gain with blending dst*src
+// (two full screen fills at most, about half a millisecond of GE time)
+static float
+Ps2FilterGain(float f)
+{
+	const float a = 30.0f/255.0f;
+	float twof = Min(2.0f*f, 1.0f);
+	float c = 1.0f;
+	for(int i = 0; i < 5; i++)
+		c = Min((1.0f - a) + c*twof*a + 2.0f*c*f, 4.0f);
+	return c;
+}
+
+static void
+FilterQuad(RwIm2DVertex *v, int r, int g, int b, int srcblend, int dstblend)
+{
+	for(int i = 0; i < 4; i++)
+		RwIm2DVertexSetIntRGBA(&v[i], r, g, b, 255);
+	RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)(uintptr)srcblend);
+	RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)(uintptr)dstblend);
+	RwIm2DRenderIndexedPrimitive(rwPRIMTYPETRILIST, v, 4, Index, 6);
+}
+
+void
+CMBlur::Ps2ColourFilter(RwCamera *cam, int r, int g, int b, bool exact)
+{
+	static RwIm2DVertex fv[4];
+	{
+		RwRaster *ras = RwCameraGetRaster(cam);
+		float w = RwRasterGetWidth(ras), h = RwRasterGetHeight(ras);
+		float nz = RwIm2DGetNearScreenZ(), rz = 1.0f/RwCameraGetNearClipPlane(cam);
+		float xs[4] = { 0.0f, 0.0f, w, w }, ys[4] = { 0.0f, h, h, 0.0f };
+		for(int i = 0; i < 4; i++){
+			RwIm2DVertexSetScreenX(&fv[i], xs[i]);
+			RwIm2DVertexSetScreenY(&fv[i], ys[i]);
+			RwIm2DVertexSetScreenZ(&fv[i], nz);
+			RwIm2DVertexSetCameraZ(&fv[i], RwCameraGetNearClipPlane(cam));
+			RwIm2DVertexSetRecipCameraZ(&fv[i], rz);
+		}
+	}
+	// the blur colour moves a little from frame to frame, the gain makes
+	// that visible: smooth it
+	static float sr = -1.0f, sg, sb;
+	if(sr < 0.0f){ sr = r; sg = g; sb = b; }
+	sr += (r - sr)*0.1f; sg += (g - sg)*0.1f; sb += (b - sb)*0.1f;
+	float gr = Ps2FilterGain(sr/255.0f), gg = Ps2FilterGain(sg/255.0f), gb = Ps2FilterGain(sb/255.0f);
+	if(!exact){
+		// "LCS": the same brightness, half the tint (keeps the sky blue)
+		float avg = (gr + gg + gb)/3.0f;
+		gr = avg + (gr - avg)*0.5f;
+		gg = avg + (gg - avg)*0.5f;
+		gb = avg + (gb - avg)*0.5f;
+	}
+
+	RwRenderStateSet(rwRENDERSTATETEXTURERASTER, nil);
+	RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void*)FALSE);
+	RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)FALSE);
+	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)FALSE);
+	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)TRUE);
+	if(gr > 1.0f || gg > 1.0f || gb > 1.0f)
+		FilterQuad(fv, (int)Clamp((gr-1.0f)*255.0f, 0.0f, 255.0f), (int)Clamp((gg-1.0f)*255.0f, 0.0f, 255.0f),
+			(int)Clamp((gb-1.0f)*255.0f, 0.0f, 255.0f), rwBLENDDESTCOLOR, rwBLENDONE);
+	if(gr < 1.0f || gg < 1.0f || gb < 1.0f)
+		FilterQuad(fv, (int)(Min(gr, 1.0f)*255.0f), (int)(Min(gg, 1.0f)*255.0f), (int)(Min(gb, 1.0f)*255.0f),
+			rwBLENDZERO, rwBLENDSRCCOLOR);
+	RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwBLENDSRCALPHA);
+	RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDINVSRCALPHA);
+	RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void*)TRUE);
+	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void*)TRUE);
+	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)FALSE);
+}
+#endif
+
 void
 CMBlur::OverlayRender(RwCamera *cam, RwRaster *raster, RwRGBA color, int32 type, int32 bluralpha)
 {
@@ -305,6 +396,15 @@ CMBlur::OverlayRender(RwCamera *cam, RwRaster *raster, RwRGBA color, int32 type,
 	a = color.alpha;
 
 	DefinedState();
+#ifdef PSP
+	// colour_filter: 0 off, 1 PC (the flat tint below), 2 LCS (PS2 brightness,
+	// half its tint), 3 PS2 (the console's filter)
+	if(type == MOTION_BLUR_LIGHT_SCENE && pspTune.colourFilter != 1){
+		if(pspTune.colourFilter >= 2)
+			Ps2ColourFilter(cam, r, g, b, pspTune.colourFilter == 3);
+		return;
+	}
+#endif
 
 	switch(type)
 	{

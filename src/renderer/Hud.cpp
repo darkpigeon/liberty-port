@@ -1045,6 +1045,14 @@ void CHud::Draw()
 		*/
 		if (m_ItemToFlash == ITEM_RADAR && FRAMECOUNTER & 8 || m_ItemToFlash != ITEM_RADAR) {
 			CRadar::DrawMap();
+#ifdef PSP
+			{
+				extern void pspGpsUpdate(void);
+				extern void pspGpsDraw(void);
+				pspGpsUpdate();
+				pspGpsDraw();	// GPS route to the waypoint (skel/psp/pspgps.cpp)
+			}
+#endif
 			CRect rect(0.0f, 0.0f, SCREEN_SCALE_X(RADAR_WIDTH), SCREEN_SCALE_Y(RADAR_HEIGHT));
 			rect.Translate(HUD_LEFT + SCREEN_SCALE_X_FIX(RADAR_LEFT), SCREEN_SCALE_FROM_BOTTOM(CHud::Layout().radarBottom + RADAR_HEIGHT));
 

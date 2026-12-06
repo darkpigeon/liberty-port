@@ -1700,6 +1700,8 @@ cSampleManager::InitialiseSampleBanks(void)
 	if(sfxFile < 0)
 		return FALSE;
 	sfxFileSize = sceIoLseek32(sfxFile, 0, PSP_SEEK_END);
+	BankStartOffset[SFX_BANK_0] = SAMPLEBANK_START;
+	BankStartOffset[SFX_BANK_PED_COMMENTS] = SAMPLEBANK_PED_START;
 	return TRUE;
 }
 

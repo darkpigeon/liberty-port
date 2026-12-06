@@ -1163,7 +1163,7 @@ pspTestShots(void)
 	img->destroy();
 }
 
-// VCS-like motion blur: trails that grow with the speed of the player's
+// VCS/LCS-like motion blur: trails that grow with the speed of the player's
 // vehicle (none on foot, in menus or cutscenes). Called before the HUD.
 int pspBlurShown;	// for the log
 void
@@ -1180,22 +1180,6 @@ pspMotionBlurFrame(void)
 		float t = (speed - 0.4f) / 0.7f;
 		t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
 		target = t * (pspTune.motionBlur == 2 ? 165.0f : 110.0f);
-	}
-	{
-		// testing aid: autostart.txt "blurtest" keeps the blur on
-		static int blurTest = -1;
-		if(blurTest < 0){
-			blurTest = 0;
-			FILE *f = fopen("autostart.txt", "r");
-			if(f){
-				char t[128] = { 0 };
-				fread(t, 1, 127, f);
-				fclose(f);
-				blurTest = strstr(t, "blurtest") != nil;
-			}
-		}
-		if(blurTest)
-			target = 200.0f;
 	}
 	amount += (target - amount) * 0.12f;	// fades in and out over about half a second
 	if(amount < 4.0f && target == 0.0f)
@@ -1660,6 +1644,7 @@ void HandleExit()
  */
 
 int pspRadioStep;	// d-pad left in a vehicle: previous radio station (MusicManager.cpp)
+bool pspOrbitCam;	// L + nub on foot: the camera turned around the player (Cam.cpp)
 
 // The PSP controller, read like a PS2 pad (CPad::AffectFromStandardPad: every
 // controller setup reads it as on the PS2). The PSP has one stick and two
@@ -1740,6 +1725,7 @@ void CapturePad(RwInt32 padID)
 		if(veh == nil && player && player->InVehicle())
 			veh = player->m_pMyVehicle;
 		if(veh){
+			pspOrbitCam = false;
 			// L is only a modifier here: L + nub looks around, the nub doesn't steer then
 			s.LeftBumper = false;
 			if(lHeld){
@@ -1777,11 +1763,31 @@ void CapturePad(RwInt32 padID)
 				s.LeftBumper = s.RightBumper = false;
 				s.RightThumb = true;
 			}else if(lHeld && (sx != 0.0f || sy != 0.0f)){
-				// L + nub: turn the camera (the PS2's right stick), the player stands still
+				// L + nub: turn the camera around the player (the PS2's right
+				// stick), the player stands still; the camera stays where it
+				// was put until L is pressed on its own
 				s.LeftBumper = false;
 				s.RightX = sx;
 				s.RightY = sy;
 				s.LeftX = s.LeftY = 0.0f;
+				pspOrbitCam = true;
+			}
+			static bool lDown, lUsedStick;
+			if(lHeld){
+				if(!lDown){
+					lDown = true;
+					lUsedStick = false;
+				}
+				if(sx != 0.0f || sy != 0.0f)
+					lUsedStick = true;
+				// L still held after turning: the game's L1 (camera behind
+				// the player) must not bring the camera back
+				if(lUsedStick)
+					s.LeftBumper = false;
+			}else if(lDown){
+				lDown = false;
+				if(!lUsedStick)
+					pspOrbitCam = false;
 			}
 		}
 		prevPad = b;

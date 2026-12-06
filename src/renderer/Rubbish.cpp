@@ -1,4 +1,7 @@
 #include "common.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#endif
 #include "main.h"
 
 #include "General.h"
@@ -54,6 +57,10 @@ static CVector AnimatedPos(COneSheet *sheet, uint32 currentTime);
 void
 CRubbish::Render(void)
 {
+#ifdef PSP
+	// blowing paper: off with particles=0
+	if(!pspTune.particles) return;
+#endif
 	int type;
 
 	PUSH_RENDERGROUP("CRubbish::Render");
@@ -225,6 +232,10 @@ static float aAnimations[3][34] = {
 void
 CRubbish::Update(void)
 {
+#ifdef PSP
+	// (a ground probe per sheet every frame)
+	if(!pspTune.particles) return;
+#endif
 	bool foundGround;
 
 	// FRAMETIME

@@ -58,6 +58,9 @@ CCamera::VehicleCameraExtraPitch(CEntity *entity)
 
 #ifdef FREE_CAM
 bool CCamera::bFreeCam = false;
+#ifdef PSP
+extern bool pspOrbitCam;
+#endif
 int nPreviousMode = -1;
 #endif
 
@@ -182,7 +185,12 @@ CCam::Process(void)
 		else
 #endif
 #ifdef FREE_CAM
+#ifdef PSP
+			// L + nub turns the camera around the player (skel/psp/psp.cpp)
+			if(CCamera::bFreeCam || pspOrbitCam)
+#else
 			if(CCamera::bFreeCam)
+#endif
 				Process_FollowPed_Rotation(CameraTarget, TargetOrientation, SpeedVar, TargetSpeedVar);
 			else
 #endif
@@ -2484,6 +2492,33 @@ CCam::Process_TopDownPed(const CVector &CameraTarget, float TargetOrientation, f
 }
 
 // Identical to M16
+#ifdef PSP
+// Steady aim for the sniper rifle, rocket launcher and 1st person M16 (like
+// the PSP's Liberty City Stories): the nub is filtered a little, small pushes
+// move the aim very slowly, a full push turns at about 60 degrees a second.
+static void
+PspSteadyAim(float lr, float ud, float fov, float &beta, float &alpha)
+{
+	static float sx, sy;
+	static uint32 lastFrame;
+	uint32 f = CTimer::GetFrameCounter();
+	if(f - lastFrame > 2)
+		sx = sy = 0.0f;
+	lastFrame = f;
+	float step = CTimer::GetTimeStep();
+	float x = Clamp(lr/128.0f, -1.0f, 1.0f);
+	float y = Clamp(ud/128.0f, -1.0f, 1.0f);
+	float k = Min(1.0f, 0.4f*step);
+	sx += (x - sx)*k;
+	sy += (y - sy)*k;
+	if(x == 0.0f && Abs(sx) < 0.05f) sx = 0.0f;
+	if(y == 0.0f && Abs(sy) < 0.05f) sy = 0.0f;
+	float zoom = fov/80.0f;
+	beta += sx*Abs(sx)*(0.5f + 0.5f*Abs(sx)) * 0.025f * zoom * step;
+	alpha += sy*Abs(sy)*(0.5f + 0.5f*Abs(sy)) * 0.016f * zoom * step;
+}
+#endif
+
 void
 CCam::Process_Rocket(const CVector &CameraTarget, float, float, float)
 {
@@ -2531,10 +2566,15 @@ CCam::Process_Rocket(const CVector &CameraTarget, float, float, float)
 		Beta += TheCamera.m_fMouseAccelHorzntl * LookLeftRight * FOV/80.0f;
 		Alpha += TheCamera.m_fMouseAccelVertical * LookUpDown * FOV/80.0f;
 	}else{
+#ifdef PSP
+		// the PSP's nub: steady aim (filtered, fine with small pushes)
+		PspSteadyAim(LookLeftRight, LookUpDown, FOV, Beta, Alpha);
+#else
 		float xdir = LookLeftRight < 0.0f ? -1.0f : 1.0f;
 		float ydir = LookUpDown < 0.0f ? -1.0f : 1.0f;
 		Beta += SQR(LookLeftRight/100.0f)*xdir*0.8f/14.0f * FOV/80.0f * CTimer::GetTimeStep();
 		Alpha += SQR(LookUpDown/150.0f)*ydir*1.0f/14.0f * FOV/80.0f * CTimer::GetTimeStep();
+#endif
 	}
 	while(Beta >= PI) Beta -= 2*PI;
 	while(Beta < -PI) Beta += 2*PI;
@@ -2633,10 +2673,15 @@ CCam::Process_M16_1stPerson(const CVector &CameraTarget, float, float, float)
 		Beta += TheCamera.m_fMouseAccelHorzntl * LookLeftRight * FOV/80.0f;
 		Alpha += TheCamera.m_fMouseAccelVertical * LookUpDown * FOV/80.0f;
 	}else{
+#ifdef PSP
+		// the PSP's nub: steady aim (filtered, fine with small pushes)
+		PspSteadyAim(LookLeftRight, LookUpDown, FOV, Beta, Alpha);
+#else
 		float xdir = LookLeftRight < 0.0f ? -1.0f : 1.0f;
 		float ydir = LookUpDown < 0.0f ? -1.0f : 1.0f;
 		Beta += SQR(LookLeftRight/100.0f)*xdir*0.8f/14.0f * FOV/80.0f * CTimer::GetTimeStep();
 		Alpha += SQR(LookUpDown/150.0f)*ydir*1.0f/14.0f * FOV/80.0f * CTimer::GetTimeStep();
+#endif
 	}
 	while(Beta >= PI) Beta -= 2*PI;
 	while(Beta < -PI) Beta += 2*PI;
@@ -3022,10 +3067,15 @@ CCam::Process_Sniper(const CVector &CameraTarget, float TargetOrientation, float
 		Beta += TheCamera.m_fMouseAccelHorzntl * LookLeftRight * FOV/80.0f;
 		Alpha += TheCamera.m_fMouseAccelVertical * LookUpDown * FOV/80.0f;
 	}else{
+#ifdef PSP
+		// the PSP's nub: steady aim (filtered, fine with small pushes)
+		PspSteadyAim(LookLeftRight, LookUpDown, FOV, Beta, Alpha);
+#else
 		float xdir = LookLeftRight < 0.0f ? -1.0f : 1.0f;
 		float ydir = LookUpDown < 0.0f ? -1.0f : 1.0f;
 		Beta += SQR(LookLeftRight/100.0f)*xdir*0.8f/14.0f * FOV/80.0f * CTimer::GetTimeStep();
 		Alpha += SQR(LookUpDown/150.0f)*ydir*1.0f/14.0f * FOV/80.0f * CTimer::GetTimeStep();
+#endif
 	}
 	while(Beta >= PI) Beta -= 2*PI;
 	while(Beta < -PI) Beta += 2*PI;

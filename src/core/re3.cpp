@@ -1132,6 +1132,14 @@ void re3_assert(const char *expr, const char *filename, unsigned int lineno, con
 #else
 	// TODO
 	printf("\nRE3 ASSERT FAILED\n\tFile: %s\n\tLine: %d\n\tFunction: %s\n\tExpression: %s\n",filename,lineno,func,expr);
+#ifdef PSP
+	{
+		extern void pspLog(const char *s);
+		char b[512];
+		snprintf(b, sizeof(b), "\nASSERT FAILED %s:%d %s: %s\n", filename, lineno, func, expr);
+		pspLog(b);
+	}
+#endif
 	assert(false);
 #endif
 }
@@ -1149,8 +1157,13 @@ void re3_debug(const char *format, ...)
 #endif
 	va_end(va);
 
+#ifdef PSP
+	extern void pspLog(const char *s);
+	pspLog(re3_buff);	// stdout goes nowhere on a real PSP (re3_log.txt while testing)
+#else
 	printf("%s", re3_buff);
 	CDebug::DebugAddText(re3_buff);
+#endif
 #endif
 }
 

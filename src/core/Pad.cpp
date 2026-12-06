@@ -1219,6 +1219,9 @@ void CPad::UpdatePads(void)
 	if (IsAffectedByController && (GetPad(0)->PCTempKeyState.CheckForInput() || GetPad(0)->PCTempMouseState.CheckForInput()))
 		IsAffectedByController = false;
 #endif
+#ifdef PSP
+	IsAffectedByController = true;	// the PSP has no keyboard or mouse: always show the pad's buttons
+#endif
 
 	if ( CReplay::IsPlayingBackFromFile() )
 		bUpdate = false;

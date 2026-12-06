@@ -1869,10 +1869,20 @@ Idle(void *arg)
 	// The count is taken once, loading in the middle of a frame calls CTimer::Update()
 	{
 		uint32 logicalFrames = CTimer::GetLogicalFramesPassed();
+#ifdef PSP
+		// The PSP draws a frame per logical frame (30 fps on the vblank grid,
+		// skel/psp/psp.cpp): nothing to draw in between, so no snapshots and
+		// no interpolation (it would only cost CPU and draw a frame behind)
+#define PSP_NO_INTERPOLATION
+#endif
+#ifndef PSP_NO_INTERPOLATION
 		RestoreMovingEntities();
+#endif
 		for(uint32 i = 0; i < logicalFrames; i++){
 			CTimer::UpdateLogicalFrame();
+#ifndef PSP_NO_INTERPOLATION
 			SnapshotMovingEntities();
+#endif
 			CPointLights::InitPerLogicalFrame();
 			CGame::Process();
 			TheCamera.UpdateAverageSpeed();
@@ -1880,7 +1890,9 @@ Idle(void *arg)
 			DMAudio.Service();
 		}
 		CTimer::SetTimeStepForRender();
+#ifndef PSP_NO_INTERPOLATION
 		InterpolateMovingEntities();
+#endif
 	}
 
 	// with the menu up the game is paused, so the pads and the menu run once per rendered
