@@ -39,6 +39,7 @@
 #include "Font.h"
 #include "Pad.h"
 #include "Hud.h"
+#include "Radar.h"
 #include "User.h"
 #include "Messages.h"
 #include "Darkel.h"
@@ -1587,6 +1588,15 @@ pspRender2dStuff(void)
 	if(!live && drewLast && rw::psp::overlayReplay()){
 		drewLast = false;
 		skippedStep += CTimer::GetTimeStep();
+		// The mission arrows (and the contact point cylinders) are placed by
+		// the HUD (CHud::Draw -> CRadar::Draw3dMarkers) and C3dMarkers::Render
+		// deletes every marker not placed since the last frame: on the frames
+		// the HUD is only replayed they were deleted and made again the next
+		// frame, with their rotation reset and their pulse started again, so
+		// they flickered and never turned. Placed every frame, as on the PC.
+		if(CHud::m_Wants_To_Draw_3dMarkers && !TheCamera.m_WideScreenOn &&
+		   !CHud::m_BigMessage[0][0] && !CHud::m_BigMessage[2][0])
+			CRadar::Draw3dMarkers();
 		return;
 	}
 	// the HUD's fades and timers run on the time step: give them the
