@@ -24,6 +24,11 @@ And an unfinished alpha of [Liberty City Stories](https://www.rockstargames.com/
 
 Runs on Windows and Linux.
 
+## Sony PSP port
+
+This `psp` branch adds a native PSP build of GTA III: the game runs on the PSP's CPU and draws with its GE through a PSP backend for librw, with sound through the PSP's audio hardware and MP3 decoding on its Media Engine. It is adapted from [reVC-psp](https://github.com/PSPNATIVEPORTS/reVC-psp) by PSPNATIVEPORTS.\
+Setup, controls, settings and building are in **[PSP.md](PSP.md)**.
+
 ## Vision
 
 A stable, reliable and bug-free way to play [GTA III](https://store.rockstargames.com/game/buy-grand-theft-auto-the-trilogy) and [Vice City](https://store.rockstargames.com/game/buy-grand-theft-auto-the-trilogy).

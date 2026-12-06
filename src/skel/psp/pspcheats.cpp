@@ -149,7 +149,7 @@ apply(void)
 		spawnCar(cars[carSel].id);
 		break;
 	case CM_CRASHTEST: {
-		// checks the crash catcher: a red screen and reVC_crash.txt
+		// checks the crash catcher: a red screen and re3_crash.txt
 		extern void pspLogFlush(void);
 		extern void pspLog(const char *);
 		pspLog("CRASH TEST from the cheat menu\n");

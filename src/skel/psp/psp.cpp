@@ -303,9 +303,9 @@ static const char *tuneHelp =
 	"# fps_target: 30 or 20 (steady 20 with more draw distance when 30 can't be held)\n"
 	"# min_draw_distance: the shortest far distance auto_quality goes down to\n"
 	"# fast_hud: 1 = the HUD is redrawn every other frame (saves 2-3 ms per frame), 0 = every frame\n"
-	"# colour_filter: the time-of-day colour grading: 2 = VCS-like (bright, warm days,\n"
+	"# colour_filter: the time-of-day colour grading: 2 = LCS-like (PS2 brightness,\n"
 	"#   default), 3 = exactly the PS2 version's filter (stronger tint), 1 = PC, 0 = off\n"
-	"# motion_blur: 1 = trails when driving fast, like VCS (default), 2 = stronger, 0 = off\n";
+	"# motion_blur: 1 = trails when driving fast, like LCS (default), 2 = stronger, 0 = off\n";
 
 unsigned int
 pspTimeUs(void)
@@ -1715,6 +1715,13 @@ void CapturePad(RwInt32 padID)
 		s.DPadDown = !!(b & PSP_CTRL_DOWN);
 		s.DPadLeft = !!(b & PSP_CTRL_LEFT);
 		s.DPadRight = !!(b & PSP_CTRL_RIGHT);
+#ifdef MENU_MAP
+		// pause menu map: R zooms in (the PS2's R1), L zooms out (R2)
+		if(menu && FrontEndMenuManager.m_nCurrScreen == MENUPAGE_MAP && (b & PSP_CTRL_LTRIGGER)){
+			s.LeftBumper = false;
+			s.RightTrigger = 1.0f;
+		}
+#endif
 	}else{
 		static uint32 prevPad;
 		uint32 arrowsPressed = b & ~prevPad;

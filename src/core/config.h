@@ -45,9 +45,10 @@ enum Config {
 
 	// Pool sizes
 #if defined PSP
-	// Sony PSP: close to the PS2 sizes (the PS2 game ran in 32 MB)
-	NUMPTRNODES = 27000,
-	NUMENTRYINFOS = 5400,
+	// Sony PSP: fewer people and cars, like the PS2 (the PS2 game ran in 32 MB);
+	// the map's own pools stay as big as on the PC (the same map data)
+	NUMPTRNODES = 30000,
+	NUMENTRYINFOS = 10000,
 #ifdef PSP_LITE
 	NUMPEDS = 60,
 	NUMVEHICLES = 50,

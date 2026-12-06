@@ -2669,8 +2669,75 @@ const char *NintendoSwitchButtons[][MAX_CONTROLLERACTIONS] =
 #undef RIGHT_STICK_RIGHT
 #undef VFB
 
+#ifdef PSP
+// The PSP's buttons for the game's actions in help texts, as the PSP input
+// layer (skel/psp/psp.cpp CapturePad) arranges them
+static const char*
+PspButtonText(uint16 action)
+{
+	switch(action){
+	case PED_FIREWEAPON:
+	case VEHICLE_FIREWEAPON: return "~O~";
+	case PED_CYCLE_WEAPON_RIGHT:
+	case PED_CYCLE_TARGET_RIGHT: return "RIGHT";
+	case PED_CYCLE_WEAPON_LEFT:
+	case PED_CYCLE_TARGET_LEFT: return "LEFT";
+	case GO_FORWARD: return "ANALOG UP";
+	case GO_BACK: return "ANALOG DOWN";
+	case GO_LEFT: return "ANALOG LEFT";
+	case GO_RIGHT: return "ANALOG RIGHT";
+	case PED_SNIPER_ZOOM_IN: return "~Q~";
+	case PED_SNIPER_ZOOM_OUT: return "~X~";
+	case VEHICLE_ENTER_EXIT: return "~T~";
+	case CAMERA_CHANGE_VIEW_ALL_SITUATIONS: return "SELECT";
+	case PED_JUMPING: return "~Q~";
+	case PED_SPRINT: return "~X~";
+	case PED_LOOKBEHIND: return "L + R";
+	case VEHICLE_ACCELERATE: return "~X~";
+	case VEHICLE_BRAKE: return "~Q~";
+	case VEHICLE_CHANGE_RADIO_STATION: return "LEFT / RIGHT";
+	case VEHICLE_HORN: return "DOWN";
+	case TOGGLE_SUBMISSIONS: return "UP";
+	case VEHICLE_HANDBRAKE: return "R";
+	case VEHICLE_LOOKLEFT: return "L + ANALOG LEFT";
+	case VEHICLE_LOOKRIGHT: return "L + ANALOG RIGHT";
+	case VEHICLE_LOOKBEHIND: return "L + ANALOG DOWN";
+	case VEHICLE_TURRETLEFT: return "LEFT";
+	case VEHICLE_TURRETRIGHT: return "RIGHT";
+	case PED_CENTER_CAMERA_BEHIND_PLAYER: return "L";
+	case PED_LOCK_TARGET: return "R";
+	case PED_1RST_PERSON_LOOK_LEFT: return "ANALOG LEFT";
+	case PED_1RST_PERSON_LOOK_RIGHT: return "ANALOG RIGHT";
+	case PED_1RST_PERSON_LOOK_UP: return "ANALOG UP";
+	case PED_1RST_PERSON_LOOK_DOWN: return "ANALOG DOWN";
+	}
+	return nil;
+}
+#endif
+
 void CControllerConfigManager::GetWideStringOfCommandKeys(uint16 action, wchar *text, uint16 leight)
 {
+#ifdef PSP
+	{
+		const char *t = PspButtonText(action);
+		if(t){
+#ifdef BUTTON_ICONS
+			// without the icon textures the face buttons are spelled out
+			if(CFont::ButtonsSlot == -1)
+#endif
+			{
+				if(strcmp(t, "~X~") == 0) t = "CROSS";
+				else if(strcmp(t, "~O~") == 0) t = "CIRCLE";
+				else if(strcmp(t, "~Q~") == 0) t = "SQUARE";
+				else if(strcmp(t, "~T~") == 0) t = "TRIANGLE";
+			}
+			wchar wstr[32];
+			AsciiToUnicode(t, wstr);
+			CMessages::WideStringCopy(text, wstr, leight);
+			return;
+		}
+	}
+#endif
 #ifdef DETECT_PAD_INPUT_SWITCH
 	if (CPad::GetPad(0)->IsAffectedByController) {
 		wchar wstr[32]; // fits the longest hint, "RIGHT STICK RIGHT"

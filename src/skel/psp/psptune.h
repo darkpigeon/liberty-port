@@ -28,8 +28,8 @@ struct PspTune
 	int fpsTarget;		// 30 or 20
 	int halfRateHud;	// 1: HUD built every other frame (replayed in between)
 	int fpsCounter;		// 1: "FPS : 30" at the bottom right of the screen
-	int colourFilter;	// 0 off, 1 PC (flat tint), 2 VCS (PS2 brightness, half its tint), 3 PS2 (exact console filter)
-	int motionBlur;		// 0 off, 1 VCS-like trails when driving fast, 2 stronger
+	int colourFilter;	// 0 off, 1 PC (flat tint), 2 LCS (PS2 brightness, half its tint), 3 PS2 (exact console filter)
+	int motionBlur;		// 0 off, 1 LCS-like trails when driving fast, 2 stronger
 };
 
 extern PspTune pspTune;
@@ -43,7 +43,7 @@ void pspLoadTune(void);
 int pspStreamingBudget(void);	// bytes for streamed models
 void pspMemMark(const char *what);	// logs heap use
 
-// Frame profiler (ms per frame in reVC_log.txt), slots:
+// Frame profiler (ms per frame in re3_log.txt), slots:
 //  0 process 1 renderlist 2 scene 3 effects 4 2d 5 menus 6 endframe 7 horizon
 //  8 roads 9 world 10 water 11 fading/boats 12 shadows 13 coronas 14 particles 15 other fx
 // 16 streaming 17 scripts 18 population 19 world process 20 camera/rest 21 misc updates
