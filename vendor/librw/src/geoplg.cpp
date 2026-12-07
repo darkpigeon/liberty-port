@@ -240,22 +240,18 @@ destroyNativeData(void *object, int32 offset, int32 size)
 	Geometry *geometry = (Geometry*)object;
 	if(geometry->instData == nil)
 		return object;
-#ifndef RW_PSP
 	if(geometry->instData->platform == PLATFORM_PS2)
 		return ps2::destroyNativeData(object, offset, size);
 	if(geometry->instData->platform == PLATFORM_WDGL)
 		return wdgl::destroyNativeData(object, offset, size);
 	if(geometry->instData->platform == PLATFORM_XBOX)
 		return xbox::destroyNativeData(object, offset, size);
-#endif
 	if(geometry->instData->platform == PLATFORM_D3D8)
 		return d3d8::destroyNativeData(object, offset, size);
 	if(geometry->instData->platform == PLATFORM_D3D9)
 		return d3d9::destroyNativeData(object, offset, size);
-#ifndef RW_PSP
 	if(geometry->instData->platform == PLATFORM_GL3)
 		return gl3::destroyNativeData(object, offset, size);
-#endif
 	if(geometry->instData->platform == PLATFORM_PSP)
 		return psp::destroyNativeData(object, offset, size);
 	return object;
@@ -275,14 +271,11 @@ readNativeData(Stream *stream, int32 len, void *object, int32 o, int32 s)
 	   libraryIDPack(header.version, header.build) == libid){
 		platform = stream->readU32();
 		stream->seek(-16);
-#ifndef RW_PSP
 		if(platform == PLATFORM_PS2)
 			return ps2::readNativeData(stream, len, object, o, s);
 		else if(platform == PLATFORM_XBOX)
 			return xbox::readNativeData(stream, len, object, o, s);
-		else
-#endif
-		if(platform == PLATFORM_D3D8)
+		else if(platform == PLATFORM_D3D8)
 			return d3d8::readNativeData(stream, len, object, o, s);
 		else if(platform == PLATFORM_D3D9)
 			return d3d9::readNativeData(stream, len, object, o, s);
@@ -296,12 +289,7 @@ readNativeData(Stream *stream, int32 len, void *object, int32 o, int32 s)
 		}
 	}else{
 		stream->seek(-12);
-#ifdef RW_PSP
-		fprintf(stderr, "unsupported native data (WDGL)\n");
-		stream->seek(len);
-#else
 		wdgl::readNativeData(stream, len, object, o, s);
-#endif
 	}
 	return stream;
 }
@@ -312,16 +300,13 @@ writeNativeData(Stream *stream, int32 len, void *object, int32 o, int32 s)
 	Geometry *geometry = (Geometry*)object;
 	if(geometry->instData == nil)
 		return stream;
-#ifndef RW_PSP
 	if(geometry->instData->platform == PLATFORM_PS2)
 		return ps2::writeNativeData(stream, len, object, o, s);
 	else if(geometry->instData->platform == PLATFORM_WDGL)
 		return wdgl::writeNativeData(stream, len, object, o, s);
 	else if(geometry->instData->platform == PLATFORM_XBOX)
 		return xbox::writeNativeData(stream, len, object, o, s);
-	else
-#endif
-	if(geometry->instData->platform == PLATFORM_D3D8)
+	else if(geometry->instData->platform == PLATFORM_D3D8)
 		return d3d8::writeNativeData(stream, len, object, o, s);
 	else if(geometry->instData->platform == PLATFORM_D3D9)
 		return d3d9::writeNativeData(stream, len, object, o, s);
@@ -334,16 +319,13 @@ getSizeNativeData(void *object, int32 offset, int32 size)
 	Geometry *geometry = (Geometry*)object;
 	if(geometry->instData == nil)
 		return 0;
-#ifndef RW_PSP
 	if(geometry->instData->platform == PLATFORM_PS2)
 		return ps2::getSizeNativeData(object, offset, size);
 	else if(geometry->instData->platform == PLATFORM_WDGL)
 		return wdgl::getSizeNativeData(object, offset, size);
 	else if(geometry->instData->platform == PLATFORM_XBOX)
 		return xbox::getSizeNativeData(object, offset, size);
-	else
-#endif
-	if(geometry->instData->platform == PLATFORM_D3D8)
+	else if(geometry->instData->platform == PLATFORM_D3D8)
 		return d3d8::getSizeNativeData(object, offset, size);
 	else if(geometry->instData->platform == PLATFORM_D3D9)
 		return d3d9::getSizeNativeData(object, offset, size);

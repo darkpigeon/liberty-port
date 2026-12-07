@@ -73,9 +73,7 @@ namespace psp {
 #define SCR_WIDTH 480
 #define SCR_HEIGHT 272
 #ifdef PSP_LITE
-#define LIST_SIZE (320*1024)	// PSP-1000: short draw distance, fewer draws (the
-					// logs' busiest frame used 125 KB, and 64 KB of it is
-					// kept spare: plenty, 320 KB more heap than 640)
+#define LIST_SIZE (640*1024)	// PSP-1000: short draw distance, fewer draws
 #else
 #define LIST_SIZE (1536*1024)
 #endif

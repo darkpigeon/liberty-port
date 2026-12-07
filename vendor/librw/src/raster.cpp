@@ -389,7 +389,6 @@ copyPal8(uint8 *dst, uint32 dststride, uint8 *src, uint32 srcstride, int32 w, in
 
 // Platform conversion
 
-#ifndef RW_PSP
 static rw::Raster*
 xbox_to_d3d(rw::Raster *ras)
 {
@@ -497,7 +496,6 @@ xbox_to_gl3(rw::Raster *ras)
 	return nil;
 #endif
 }
-#endif
 
 rw::Raster*
 Raster::convertTexToCurrentPlatform(rw::Raster *ras)
@@ -521,7 +519,6 @@ Raster::convertTexToCurrentPlatform(rw::Raster *ras)
 		return ras;
 	}
 
-#ifndef RW_PSP
 	// special cased conversion for DXT
 	if((ras->platform == PLATFORM_D3D8 || ras->platform == PLATFORM_D3D9) && rw::platform == PLATFORM_GL3){
 		Raster *newras = d3d_to_gl3(ras);
@@ -542,7 +539,6 @@ Raster::convertTexToCurrentPlatform(rw::Raster *ras)
 			return newras;
 		}
 	}
-#endif
 
 	// fall back to going through Image directly
 	int32 width, height, depth, format;

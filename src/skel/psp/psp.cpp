@@ -244,11 +244,7 @@ pspLog(const char *str)
 	// buffered: every write to the Memory Stick blocks the game (and the
 	// model streaming, which reads from the same stick) for a while.
 	// Flushed every 15 frames, when the buffer fills and on errors/exit.
-#ifdef PSP_LITE
-	static char logBuf[6144];	// (PSP-1000: flushed a bit more often, 10 KB more heap)
-#else
 	static char logBuf[16384];
-#endif
 	static int logLen;
 	static SceUID logSema = -1;	// audio threads log too
 	if(logSema < 0)

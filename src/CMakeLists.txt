@@ -198,15 +198,6 @@ if(PSP)
         # paths on the disc when started from an ISO or CSO (skel/psp/psp.cpp, discPath)
         -Wl,--wrap=sceIoOpen -Wl,--wrap=sceIoGetstat -Wl,--wrap=sceIoDopen -Wl,--wrap=sceIoChdir)
     if(${PROJECT}_PSP_LITE)
-        # PSP-1000: the program is loaded into the same 24 MB as the heap, so the
-        # game logic is compiled for size (about 0.9 MB less). The code that runs
-        # for every object every frame keeps the speed options (librw is a
-        # separate target and keeps them too).
-        foreach(SRC ${${PROJECT}_SOURCES})
-            if(SRC MATCHES "\\.cpp$" AND NOT SRC MATCHES "/(renderer|collision|math|animation|entities|vehicles|skel/psp)/|/core/(World|Camera|Cam|ZoneCull|Timer|Placeable)\\.cpp$")
-                set_property(SOURCE ${SRC} APPEND PROPERTY COMPILE_OPTIONS -Os)
-            endif()
-        endforeach()
         set(PSP_TITLE "GTA III - liberty-port PSP-1000")
         set(PSP_MEMSIZE 0)
     else()

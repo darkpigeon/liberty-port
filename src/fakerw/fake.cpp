@@ -951,9 +951,7 @@ RtBMPImageRead(const RwChar *imageName)
 RwImage *
 RtPNGImageWrite(RwImage *image, const RwChar *imageName)
 {
-#ifdef RW_PSP	// (no PNG on the PSP: lodepng is 64 KB of code)
-	return nil;
-#elif !defined(_WIN32)
+#ifndef _WIN32
 	char *r = casepath(imageName);
 	if (r) {
 		rw::writePNG(image, r);
@@ -970,9 +968,7 @@ RtPNGImageWrite(RwImage *image, const RwChar *imageName)
 RwImage *
 RtPNGImageRead(const RwChar *imageName)
 {
-#ifdef RW_PSP
-	return nil;
-#elif !defined(_WIN32)
+#ifndef _WIN32
 	RwImage *image;
 	char *r = casepath(imageName);
 	if (r) {

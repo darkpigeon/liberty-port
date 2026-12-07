@@ -126,16 +126,13 @@ readSkin(Stream *stream, int32 len, void *object, int32 offset, int32)
 #endif
 	if(geometry->instData){
 		// TODO: function pointers
-#ifndef RW_PSP
 		if(geometry->instData->platform == PLATFORM_PS2)
 			return ps2::readNativeSkin(stream, len, object, offset);
 		else if(geometry->instData->platform == PLATFORM_WDGL)
 			return wdgl::readNativeSkin(stream, len, object, offset);
 		else if(geometry->instData->platform == PLATFORM_XBOX)
 			return xbox::readNativeSkin(stream, len, object, offset);
-		else
-#endif
-		{
+		else{
 			assert(0 && "unsupported native skin platform");
 			return nil;
 		}
@@ -188,16 +185,13 @@ writeSkin(Stream *stream, int32 len, void *object, int32 offset, int32)
 	Geometry *geometry = (Geometry*)object;
 
 	if(geometry->instData){
-#ifndef RW_PSP
 		if(geometry->instData->platform == PLATFORM_PS2)
 			return ps2::writeNativeSkin(stream, len, object, offset);
 		else if(geometry->instData->platform == PLATFORM_WDGL)
 			return wdgl::writeNativeSkin(stream, len, object, offset);
 		else if(geometry->instData->platform == PLATFORM_XBOX)
 			return xbox::writeNativeSkin(stream, len, object, offset);
-		else
-#endif
-		{
+		else{
 			assert(0 && "unsupported native skin platform");
 			return nil;
 		}
@@ -237,14 +231,12 @@ getSizeSkin(void *object, int32 offset, int32)
 	Geometry *geometry = (Geometry*)object;
 
 	if(geometry->instData){
-#ifndef RW_PSP
 		if(geometry->instData->platform == PLATFORM_PS2)
 			return ps2::getSizeNativeSkin(object, offset);
 		if(geometry->instData->platform == PLATFORM_WDGL)
 			return wdgl::getSizeNativeSkin(object, offset);
 		if(geometry->instData->platform == PLATFORM_XBOX)
 			return xbox::getSizeNativeSkin(object, offset);
-#endif
 		if(geometry->instData->platform == PLATFORM_D3D8)
 			return -1;
 		if(geometry->instData->platform == PLATFORM_D3D9)
@@ -381,17 +373,12 @@ registerSkinPlugin(void)
 {
 	Driver::registerPlugin(PLATFORM_NULL, 0, ID_SKIN,
 	                       skinOpen, skinClose);
-#ifdef RW_PSP
-	d3d8::initSkin();
-	d3d9::initSkin();
-#else
 	ps2::initSkin();
 	xbox::initSkin();
 	d3d8::initSkin();
 	d3d9::initSkin();
 	wdgl::initSkin();
 	gl3::initSkin();
-#endif
 	psp::initSkin();
 
 	int32 o;

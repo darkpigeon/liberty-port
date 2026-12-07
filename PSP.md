@@ -266,12 +266,6 @@ Where things are:
 - `src/core/config.h`, section "Sony PSP": pool sizes, streaming memory and
   the PC features turned off.
 - Game-side changes are under `#ifdef PSP`.
-- Program size (it comes out of the same memory as the heap): the PSP builds
-  drop unused functions at link time (`-ffunction-sections`, `--gc-sections`),
-  leave out librw's PS2, Xbox, OpenGL and PNG code, and read `re3.ini` with
-  stdio rather than C++ streams. The PSP-1000 build compiles the game logic
-  for size and keeps the speed options for the renderer, collision, maths,
-  animation, entities, vehicles, world and camera code (`src/CMakeLists.txt`).
 - `res/psp`: the XMB pictures. Put your own `ICON0.PNG`, `PIC1.PNG` (and
   optionally `ICON1.PMF`, `SND0.AT3`) in `res/psp-art` to use them instead.
 
@@ -279,7 +273,7 @@ Where things are:
 
 - Untested on hardware: see the warning at the top.
 - The data must be converted with the converter. Unconverted PC data is slow
-  and runs out of memory; PS2 and Xbox data can't be read on the PSP at all.
+  and runs out of memory.
 - Objects pop in instead of fading in (saves a lot of CPU).
 - No intro movies; no replays; no screen effects that need a copy of the screen.
 - The frame is drawn once per logical frame (30 fps), so this fork's frame

@@ -84,23 +84,13 @@
 #define MINI_INI_H_
 
 #include <string>
-#ifndef PSP
 #include <sstream>
-#endif
 #include <algorithm>
 #include <utility>
 #include <unordered_map>
 #include <vector>
 #include <memory>
-#ifdef PSP
-// On the PSP the file streams below are small stdio wrappers: std::fstream
-// brings in the whole iostream and locale library (about 550 KB of code, all
-// of it taken from the heap of the PSP-1000), for reading and writing re3.ini
-#include <stdio.h>
-#include <ios>
-#else
 #include <fstream>
-#endif
 #include <sys/stat.h>
 #include <cctype>
 
@@ -336,37 +326,6 @@ namespace mINI
 		}
 	};
 
-#ifdef PSP
-	class INIInFile
-	{
-		FILE *f = nullptr;
-	public:
-		~INIInFile() { close(); }
-		void open(std::string const& name, std::ios::openmode) { close(); f = fopen(name.c_str(), "rb"); }
-		bool is_open() const { return f != nullptr; }
-		void seekg(long off, std::ios::seekdir dir) { if (f) fseek(f, off, dir == std::ios::end ? SEEK_END : dir == std::ios::cur ? SEEK_CUR : SEEK_SET); }
-		long tellg() { return f ? ftell(f) : 0; }
-		void read(char *p, std::size_t n) { if (f && n) fread(p, 1, n, f); }
-		void close() { if (f) { fclose(f); f = nullptr; } }
-	};
-	class INIOutFile
-	{
-		FILE *f = nullptr;
-	public:
-		INIOutFile() {}
-		INIOutFile(std::string const& name, std::ios::openmode mode) { open(name, mode); }
-		~INIOutFile() { close(); }
-		void open(std::string const& name, std::ios::openmode) { close(); f = fopen(name.c_str(), "wb"); }
-		bool is_open() const { return f != nullptr; }
-		INIOutFile &operator<<(std::string const& str) { if (f) fwrite(str.data(), 1, str.size(), f); return *this; }
-		INIOutFile &operator<<(const char *str) { if (f) fputs(str, f); return *this; }
-		void close() { if (f) { fclose(f); f = nullptr; } }
-	};
-#else
-	using INIInFile = std::ifstream;
-	using INIOutFile = std::ofstream;
-#endif
-
 	class INIReader
 	{
 	public:
@@ -374,7 +333,7 @@ namespace mINI
 		using T_LineDataPtr = std::shared_ptr<T_LineData>;
 
 	private:
-		INIInFile fileReadStream;
+		std::ifstream fileReadStream;
 		T_LineDataPtr lineData;
 
 		T_LineData readFile()
@@ -466,7 +425,7 @@ namespace mINI
 	class INIGenerator
 	{
 	private:
-		INIOutFile fileWriteStream;
+		std::ofstream fileWriteStream;
 
 	public:
 		bool prettyPrint = false;
@@ -729,7 +688,7 @@ namespace mINI
 				return false;
 			}
 			T_LineData output = getLazyOutput(lineData, data, originalData);
-			INIOutFile fileWriteStream(filename, std::ios::out | std::ios::binary);
+			std::ofstream fileWriteStream(filename, std::ios::out | std::ios::binary);
 			if (fileWriteStream.is_open())
 			{
 				if (output.size())

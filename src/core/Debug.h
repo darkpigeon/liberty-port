@@ -7,11 +7,7 @@ class CDebug
 		MAX_LINES = 15,
 		MAX_STR_LEN = 80,
 
-#ifdef PSP
-		MAX_SCREEN_STRS = 8,	// (debug text on screen: 2 KB instead of 25)
-#else
 		MAX_SCREEN_STRS = 100,
-#endif
 		MAX_DEBUG_LINES = 100,
 	};
 
