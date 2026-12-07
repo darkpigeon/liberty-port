@@ -6387,7 +6387,10 @@ cPedComments::Process()
 		{
 		case LOADING_STATUS_NOT_LOADED:
 			SampleManager.LoadPedComment(sampleIndex);
-#ifdef GTA_PS2 // on PC ped comment is loaded at once
+#if defined(GTA_PS2) || defined(PSP) // on PC ped comment is loaded at once
+			// (on the PSP the loader thread reads it: falling through played
+			// a comment that wasn't there yet, and it was dropped; now it
+			// stays queued, for its loading time-out, until it's loaded)
 			break;
 #endif
 		case LOADING_STATUS_LOADED:
