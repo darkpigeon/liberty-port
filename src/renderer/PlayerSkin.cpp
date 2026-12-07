@@ -15,6 +15,9 @@
 #include "Timer.h"
 #include "Lights.h"
 #include "MemoryMgr.h"
+#ifdef PSP
+#include "FileLoader.h"
+#endif
 
 RpClump *gpPlayerClump;
 float gOldFov;
@@ -103,6 +106,34 @@ CPlayerSkin::GetSkinTexture(const char *texName)
 	else
 		sprintf(gString, "skins\\%s.bmp", texName);
 
+#ifdef PSP
+	// the converter writes the picture as a PSP texture next to it
+	// (player.bmp -> player.txd): no BMP to read and turn into a full-colour
+	// texture. Without it (data not converted) the BMP is read as before.
+	{
+		char txdName[64];
+		strncpy(txdName, gString, sizeof(txdName) - 1);
+		txdName[sizeof(txdName) - 1] = '\0';
+		size_t len = strlen(txdName);
+		for (char *c = txdName; *c; c++)
+			if (*c == '\\') *c = '/';
+		if (len > 4) {
+			strcpy(txdName + len - 4, ".txd");
+			// (by the same path as the BMP: an empty dictionary when it's not there)
+			RwTexDictionary *loaded = CFileLoader::LoadTexDictionary(txdName);
+			rw::Texture *t = loaded->textures.isEmpty() ? nil : rw::Texture::fromDict(loaded->textures.link.next);
+			if (t != nil) {
+				strncpy(t->name, texName, sizeof(t->name) - 1);
+				t->name[sizeof(t->name) - 1] = '\0';
+				RwTextureSetFilterMode(t, rwFILTERLINEAR);
+				RwTexDictionaryAddTexture(CTxdStore::GetSlot(m_txdSlot)->texDict, t);
+			}
+			RwTexDictionaryDestroy(loaded);
+			if (t != nil)
+				return t;
+		}
+	}
+#endif
 	if (RwImage *image = RtBMPImageRead(gString)) {
 		RwImageFindRasterFormat(image, rwRASTERTYPETEXTURE, &width, &height, &depth, &format);
 		raster = RwRasterCreate(width, height, depth, format);

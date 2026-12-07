@@ -235,6 +235,51 @@ convertTxd(const uint8_t *data, size_t size, const std::string &name, std::vecto
 	return true;
 }
 
+// The player's skin pictures (models/generic/player.bmp, skins/*.bmp): the game
+// reads them as BMP files and makes a full-colour texture of them. A TXD with
+// the PSP texture is written next to each one (player.txd for player.bmp),
+// which the PSP game reads instead; the BMP stays for the skin list.
+bool
+isSkinBmp(const std::string &relLower)
+{
+	if(!fs::endsWithNoCase(relLower, ".bmp"))
+		return false;
+	return relLower == "models/generic/player.bmp" ||
+		(relLower.compare(0, 6, "skins/") == 0 && relLower.find('/', 6) == std::string::npos);
+}
+
+bool
+convertSkinBmp(const std::string &path, const std::string &texName, std::vector<uint8_t> &out)
+{
+	Image *img = readBMP(path.c_str());
+	if(img == nil)
+		return false;
+	// (the same size and colours as the player model's own textures)
+	Raster *ras = psp::rasterFromImageEx(img, maxSizeFor("player.txd", img->width, img->height),
+		palettizeFor("player.txd"), 1);
+	img->destroy();
+	if(ras == nil){
+		gNumFailed++;
+		return false;
+	}
+	Texture *tex = Texture::create(ras);
+	strncpy(tex->name, texName.c_str(), sizeof(tex->name)-1);
+	tex->name[sizeof(tex->name)-1] = '\0';
+	tex->setFilter(Texture::LINEAR);
+	TexDictionary *txd = TexDictionary::create();
+	txd->add(tex);
+	uint32 sz = txd->streamGetSize() + 12;
+	out.resize(sz + 64);
+	StreamMemory os;
+	os.open(out.data(), 0, (uint32)out.size());
+	txd->streamWrite(&os);
+	out.resize(os.getLength());
+	os.close();
+	txd->destroy();
+	gNumConverted++;
+	return true;
+}
+
 void
 startRw(void)
 {
@@ -719,13 +764,28 @@ run(const Options &opt, Listener &listener)
 		job.made = image;
 
 		std::vector<uint8_t> in, conv;
-		int txdFiles = 0, dffFiles = 0;
+		int txdFiles = 0, dffFiles = 0, skinFiles = 0;
 		for(auto &kv : items){
 			const std::string &key = kv.first;
 			const Item &it = kv.second;
 			if(inArchives.count(key))
 				continue;	// below
 			std::string dst = fs::join(job.work, it.rel);
+			if(isSkinBmp(key)){
+				// (the PSP texture goes next to it; the BMP itself is handled below)
+				std::string base = it.rel.substr(0, it.rel.size() - 4);
+				size_t slash = base.find_last_of('/');
+				std::string texName = slash == std::string::npos ? base : base.substr(slash + 1);
+				std::string txdDst = fs::join(job.work, base + ".txd");
+				size_t c = txdDst.find_last_of("/\\");
+				if(c != std::string::npos && !fs::makeDirs(txdDst.substr(0, c)))
+					job.fail("can't create the folder for %s", txdDst.c_str());
+				if(convertSkinBmp(it.from, texName, conv)){
+					job.write(txdDst, conv);
+					skinFiles++;
+				}else
+					job.say("  %s: couldn't make a PSP texture of it, the PSP converts it when loading", it.rel.c_str());
+			}
 			bool isAnim = key.compare(0, 5, "anim/") == 0 && fs::endsWithNoCase(key, ".ifp");
 			bool plain = !((isTextureFolder(key) && fs::endsWithNoCase(key, ".txd")) ||
 				(opt.nativeModels && fs::endsWithNoCase(key, ".dff")) || fs::endsWithNoCase(key, ".col") || isAnim);
@@ -788,6 +848,8 @@ run(const Options &opt, Listener &listener)
 			}
 		}
 		job.say("%d loose texture files and %d loose model files converted", txdFiles, dffFiles);
+		if(skinFiles)
+			job.say("%d player skin pictures made into PSP textures (player.bmp -> player.txd)", skinFiles);
 
 		for(auto &a : archives){
 			const Item &gi = items[a.first], &gd = items[a.second];

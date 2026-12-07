@@ -85,6 +85,12 @@ def is_psp_txd(data):
 for f in ['models/Fonts.txd', 'models/generic/wheels.TXD', 'txd/LOADSC0.TXD', 'models/ps3btns.txd']:
     expect(is_psp_txd(open(os.path.join(out, f), 'rb').read()), f + ' not converted')
 
+# the player's skin picture stays, with a PSP texture next to it
+for f in ['models/generic/player.bmp']:
+    expect(f in got, 'missing ' + f)
+for f in ['models/generic/player.txd']:
+    expect(f in got and is_psp_txd(open(os.path.join(out, f), 'rb').read()), f + ' not made')
+
 # sizes: each texture its own size, halved or quartered (both sides), after
 # the rounding to powers of two, and at most 512
 def sizes(data, psp):

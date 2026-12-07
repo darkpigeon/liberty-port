@@ -209,6 +209,20 @@ put('models/generic/wheels.TXD', txd('generic.txd'))
 put('models/coll/peds.col', b'COLL' * 100)                # (not a collision file: copied)
 put('models/coll/weapons.col', colmodel('colt45', 4) + colmodel('uzi', 5))
 put('models/generic/arrow.DFF', model())              # a loose model
+
+def bmp(w, h, seed):
+    # 24-bit, bottom-up rows padded to 4 bytes
+    row = (w*3 + 3) & ~3
+    px = bytearray()
+    for y in range(h):
+        r = bytearray()
+        for x in range(w):
+            r += bytes(((x*7+seed) & 255, (y*5+seed*3) & 255, ((x^y)+seed) & 255))
+        px += r + b'\0'*(row - len(r))
+    hdr = b'BM' + struct.pack('<IHHI', 54 + len(px), 0, 0, 54)
+    info = struct.pack('<IiiHHIIiiII', 40, w, h, 1, 24, 0, len(px), 2835, 2835, 0, 0)
+    return hdr + info + bytes(px)
+put('models/generic/player.bmp', bmp(64, 64, 1))      # the player's skin
 put('txd/LOADSC0.TXD', txd('particle.txd'))
 # anim: ped.ifp and the cutscenes
 put('anim/ped.ifp', ifp(5))
