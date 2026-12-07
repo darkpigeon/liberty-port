@@ -47,6 +47,7 @@ isUiTxd(const std::string &txdName)
 		n.find("font") == 0 || n == "menu.txd" ||
 		n.find("fronten") == 0 || n.find("frontend") == 0 || n.find("btns") != std::string::npos ||
 		n == "hud.txd" || n == "misc.txd" ||
+		n == "news.txd" ||	// (the newspaper headlines shown between missions)
 		n.find("radar") == 0;	// (the map's tiles, radar00..radar63: the radar and the pause menu's map)
 }
 
@@ -665,7 +666,7 @@ run(const Options &opt, Listener &listener)
 			gKeepColours.clear(), gWeaponTxds.clear();
 		startRw();
 
-		const char *size = gShrink == 1 ? "their original size" : gShrink == 2 ? "2x smaller" : "4x smaller (fonts, menus, the radar map and weapon icons 2x)";
+		const char *size = gShrink == 1 ? "their original size" : gShrink == 2 ? "2x smaller" : "4x smaller (fonts, menus, the HUD, newspapers, the radar map and weapon icons 2x)";
 		job.say("%s: textures %s, %s", gLite ? "PSP-1000" : "PSP-2000/3000/Go/Street", size,
 			gLow ? "world textures with 16 colours (people, vehicles and weapons keep 256)" : "256 colours");
 		job.say("animations made delta streams (ANPV); main.scm copied as it is");

@@ -224,6 +224,8 @@ def bmp(w, h, seed):
     return hdr + info + bytes(px)
 put('models/generic/player.bmp', bmp(64, 64, 1))      # the player's skin
 put('txd/LOADSC0.TXD', txd('particle.txd'))
+put('txd/news.txd', txd('particle.txd'))            # (newspapers: 2x at most, like the menus)
+put('models/HUD.TXD', txd('particle.txd'))          # (the HUD: the same)
 # anim: ped.ifp and the cutscenes
 put('anim/ped.ifp', ifp(5))
 img('anim/cuts.dir', 'anim/cuts.img', [

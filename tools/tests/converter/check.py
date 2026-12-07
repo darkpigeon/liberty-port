@@ -82,7 +82,7 @@ def is_psp_txd(data):
             platforms.append(struct.unpack_from('<I', data, p + 24)[0])
         p += 12 + size
     return len(platforms) > 0 and all(x == 10 for x in platforms)
-for f in ['models/Fonts.txd', 'models/generic/wheels.TXD', 'txd/LOADSC0.TXD', 'models/ps3btns.txd']:
+for f in ['models/Fonts.txd', 'models/generic/wheels.TXD', 'txd/LOADSC0.TXD', 'models/ps3btns.txd', 'txd/news.txd', 'models/HUD.TXD']:
     expect(is_psp_txd(open(os.path.join(out, f), 'rb').read()), f + ' not converted')
 
 # the player's skin picture stays, with a PSP texture next to it
@@ -114,7 +114,7 @@ def pow2(v):
 def is_ui(name):
     n = name.lower()
     return n.startswith(('loadsc', 'splash', 'mainsc', 'font', 'fronten', 'radar')) or 'btns' in n or \
-        n in ('menu.txd', 'hud.txd', 'misc.txd')
+        n in ('menu.txd', 'hud.txd', 'misc.txd', 'news.txd')
 
 def expected(name, w, h):
     w, h = pow2(w), pow2(h)
@@ -145,6 +145,8 @@ def check_sizes(src_data, out_data, what):
 
 check_sizes(open(os.path.join(game, 'models/Fonts.txd'), 'rb').read(), open(os.path.join(out, 'models/Fonts.txd'), 'rb').read(), 'models/Fonts.txd')
 check_sizes(open(os.path.join(game, 'txd/LOADSC0.TXD'), 'rb').read(), open(os.path.join(out, 'txd/LOADSC0.TXD'), 'rb').read(), 'txd/LOADSC0.TXD')
+for f in ['txd/news.txd', 'models/HUD.TXD']:
+    check_sizes(open(os.path.join(game, f), 'rb').read(), open(os.path.join(out, f), 'rb').read(), f)
 
 src = readimg(os.path.join(game, 'models/gta3.dir'), os.path.join(game, 'models/gta3.img'))
 dst = readimg(os.path.join(out, 'models/gta3.dir'), os.path.join(out, 'models/gta3.img'))
