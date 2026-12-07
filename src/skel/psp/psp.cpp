@@ -3327,17 +3327,33 @@ showErrorAndExit(const char *msg)
 }
 
 
-// How fast does the CPU really run? A loop of known length (3 cycles per
-// round). Lower than 333 means something else takes the CPU: a plugin, a
-// launcher that stays loaded, or the clock was refused.
+// How fast does the CPU really run? A loop of known length. Lower than the
+// clock means something else takes the CPU: a plugin, a launcher that stays
+// loaded, or the clock was refused.
+// (32 instructions a round: a real PSP takes extra cycles for the taken
+// branch, so the old 3-instruction loop (addiu, bnez, nop) read only 0.59 of
+// the clock: 198 MHz at 333, 131 at 222, even with interrupts off. PPSSPP
+// doesn't charge for the branch. Here the branch is a small part of a round.)
+#define LOOP_ROUND_INSNS 32
 static uint32
 loopMHz(uint32 n)
 {
+	uint32 rounds = (n + LOOP_ROUND_INSNS - 1) / LOOP_ROUND_INSNS;
+	if(rounds == 0) rounds = 1;
+	uint32 r = rounds;
 	uint32 t0 = sceKernelGetSystemTimeLow();
-	uint32 n0 = n;
-	__asm__ volatile(".set noreorder\n1: addiu %0, %0, -1\n bnez %0, 1b\n nop\n.set reorder\n" : "+r"(n));
+	__asm__ volatile(".set noreorder\n"
+		"1:\n"
+		" nop\n nop\n nop\n nop\n nop\n nop\n nop\n nop\n"
+		" nop\n nop\n nop\n nop\n nop\n nop\n nop\n nop\n"
+		" nop\n nop\n nop\n nop\n nop\n nop\n nop\n nop\n"
+		" nop\n nop\n nop\n nop\n nop\n"
+		" addiu %0, %0, -1\n"
+		" bnez %0, 1b\n"
+		" nop\n"
+		".set reorder\n" : "+r"(r));
 	uint32 us = sceKernelGetSystemTimeLow() - t0;
-	return us ? (uint32)((uint64)n0*3/us) : 0;
+	return us ? (uint32)((uint64)rounds*LOOP_ROUND_INSNS/us) : 0;
 }
 uint32 pspCpuMHz = 333;	// measured, every second
 // measured now (the memory counter, when the PERF lines don't measure it)
@@ -3349,14 +3365,18 @@ pspMeasureCpuMHz(void)
 	return pspCpuMHz;
 }
 
-// ask for 333/166 every way the firmware offers; returns the measured speed
+// ask for 333/166 every way the firmware offers; returns the measured speed.
+// A clock already at 333 or above is left alone: an overclock plugin's
+// (asking the firmware for 333 lowers it, or fights the plugin).
 static uint32
 setFullClock(const char *when)
 {
-	int r1 = scePowerSetClockFrequency(333, 333, 166);
+	int r1 = 0;
+	if(scePowerGetCpuClockFrequencyInt() < 333)
+		r1 = scePowerSetClockFrequency(333, 333, 166);
 	uint32 mhz = loopMHz(2000000);
 	int r2 = 0, r3 = 0;
-	if(mhz < 280){
+	if(mhz < 280 && scePowerGetCpuClockFrequencyInt() < 333){
 		r2 = scePowerSetCpuClockFrequency(333);
 		r3 = scePowerSetBusClockFrequency(166);
 		sceKernelDelayThread(1000);
@@ -3558,10 +3578,10 @@ realMain(int argc, char *argv[])
 		extern void pspSavedataSync(void);
 		pspSavedataSync();
 	}
-	int clockRes;
+	int clockRes = 0;
 	if(pspTestCpuMhz >= 20 && pspTestCpuMhz < 333)
 		clockRes = scePowerSetClockFrequency(pspTestCpuMhz, pspTestCpuMhz, pspTestCpuMhz/2);
-	else
+	else if(scePowerGetCpuClockFrequencyInt() < 333)	// (an overclock is kept)
 		clockRes = scePowerSetClockFrequency(333, 333, 166);
 	{
 		// is the CPU really at 333 MHz? (a plugin or the firmware can refuse)
@@ -3592,17 +3612,6 @@ realMain(int argc, char *argv[])
 			snprintf(b, sizeof(b), "clock: interrupts off %u MHz, best short run %u MHz -> %s\n", (unsigned)offMhz, (unsigned)best,
 				offMhz > 280 ? "interrupt handlers take the missing time (a plugin?)" : "the CPU itself runs slow");
 			pspLog(b);
-			// which clock request does the firmware really follow?
-			static const int tries[][3] = { { 222, 222, 111 }, { 333, 333, 166 }, { 333, 333, 111 }, { 300, 300, 150 }, { 333, 333, 166 } };
-			for(int t = 0; t < 5; t++){
-				int r = scePowerSetClockFrequency(tries[t][0], tries[t][1], tries[t][2]);
-				sceKernelDelayThread(20000);
-				uint32 m = loopMHz(4000000);
-				snprintf(b, sizeof(b), "clock: asked %d/%d/%d -> %x, reported %d/%d, measured %u MHz\n", tries[t][0], tries[t][1], tries[t][2],
-					r, scePowerGetCpuClockFrequencyInt(), scePowerGetBusClockFrequencyInt(), (unsigned)m);
-				pspLog(b);
-			}
-			mhz = loopMHz(20000000);
 		}
 		if(mhz < 280){
 			pspLog("clock: the CPU is much slower than it should be, something else is using it:\n");
