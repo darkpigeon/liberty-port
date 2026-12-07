@@ -685,7 +685,9 @@ GetSaveType(char *savename)
 	ReadDataFromBufferPointer(buf, size);
 
 	// store for later after we know how much data we need to skip
-	ReadDataFromBufferPointerWithSize(buf, work_buff2, size);
+	// (work_buff2[0]: the macro takes the address of its target, and on the PSP
+	// work_buff2 is a pointer, so "work_buff2" would copy over the pointer itself)
+	ReadDataFromBufferPointerWithSize(buf, work_buff2[0], size);
 
 	LoadSaveDataBlockNoCheck(buf, file, size); // vehicle pool
 	LoadSaveDataBlockNoCheck(buf, file, size); // object pool
