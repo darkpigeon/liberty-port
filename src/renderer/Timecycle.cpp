@@ -296,9 +296,11 @@ CTimeCycle::Update(void)
 		m_fCurrentFarClip = Max(m_fCurrentFarClip, m_FogReduction/64.0f * 650.0f);
 #ifdef PSP
 	// shorter draw distance on the PSP, with the fog pulled in to hide the edge
-	if(m_fCurrentFarClip > pspDynDrawDistance){
-		float s = pspDynDrawDistance / m_fCurrentFarClip;
-		m_fCurrentFarClip = pspDynDrawDistance;
+	// (cutscenes have their own, PSP_CUTSCENE_DRAW_DISTANCE)
+	float dd = pspDrawDistanceNow();
+	if(m_fCurrentFarClip > dd){
+		float s = dd / m_fCurrentFarClip;
+		m_fCurrentFarClip = dd;
 		m_fCurrentFogStart *= s;
 	}
 	if(m_fCurrentFogStart > m_fCurrentFarClip*0.6f)
