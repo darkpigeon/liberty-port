@@ -614,12 +614,17 @@ registerMatFXPlugin(void)
 {
 	Driver::registerPlugin(PLATFORM_NULL, 0, ID_MATFX,
 	                       matfxOpen, matfxClose);
+#ifdef RW_PSP
+	d3d8::initMatFX();
+	d3d9::initMatFX();
+#else
 	ps2::initMatFX();
 	xbox::initMatFX();
 	d3d8::initMatFX();
 	d3d9::initMatFX();
 	wdgl::initMatFX();
 	gl3::initMatFX();
+#endif
 	psp::initMatFX();
 
 	matFXGlobals.atomicOffset =

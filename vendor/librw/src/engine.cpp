@@ -231,12 +231,18 @@ Engine::init(MemoryFunctions *memfuncs)
 	World::numAllocated = 0;
 
 	// driver plugin attach
+#ifdef RW_PSP
+	// (the PSP reads PC data (D3D8/D3D9) and its own; PS2, Xbox, WDGL and GL3 code is left out)
+	d3d8::registerPlatformPlugins();
+	d3d9::registerPlatformPlugins();
+#else
 	ps2::registerPlatformPlugins();
 	xbox::registerPlatformPlugins();
 	d3d8::registerPlatformPlugins();
 	d3d9::registerPlatformPlugins();
 	wdgl::registerPlatformPlugins();
 	gl3::registerPlatformPlugins();
+#endif
 	psp::registerPlatformPlugins();
 
 	Engine::state = Initialized;
@@ -323,7 +329,9 @@ Engine::start(void)
 	// Register some image formats. Or should we leave that to the user?
 	Image::registerFileFormat("tga", readTGA, writeTGA);
 	Image::registerFileFormat("bmp", readBMP, writeBMP);
+#ifndef RW_PSP	// (no PNG files in the game's data; lodepng is 64 KB of code)
 	Image::registerFileFormat("png", readPNG, writePNG);
+#endif
 
 	Engine::state = Started;
 	return 1;

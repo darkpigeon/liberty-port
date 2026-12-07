@@ -162,7 +162,11 @@ void GetLocalTime_CP(SYSTEMTIME* out);
 
 // Compatible with Linux/POSIX and MinGW on Windows
 #ifndef _WIN32
+#ifndef PSP	// (iostream's static set-up brings in the whole stream library)
 #include <iostream>
+#else
+#include <ctype.h>
+#endif
 #include <dirent.h>
 #include <sys/types.h>
 #include <sys/stat.h>

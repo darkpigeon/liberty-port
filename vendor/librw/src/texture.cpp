@@ -472,16 +472,20 @@ Texture::streamReadNative(Stream *stream)
 	}
 	uint32 platform = stream->readU32();
 	stream->seek(-16);
+#ifndef RW_PSP
 	if(platform == FOURCC_PS2)
 		return ps2::readNativeTexture(stream);
+#endif
 	if(platform == PLATFORM_D3D8)
 		return d3d8::readNativeTexture(stream);
 	if(platform == PLATFORM_D3D9)
 		return d3d9::readNativeTexture(stream);
+#ifndef RW_PSP
 	if(platform == PLATFORM_XBOX)
 		return xbox::readNativeTexture(stream);
 	if(platform == PLATFORM_GL3)
 		return gl3::readNativeTexture(stream);
+#endif
 	if(platform == PLATFORM_PSP)
 		return psp::readNativeTexture(stream);
 	assert(0 && "unsupported platform");
@@ -491,16 +495,21 @@ Texture::streamReadNative(Stream *stream)
 void
 Texture::streamWriteNative(Stream *stream)
 {
+#ifndef RW_PSP
 	if(this->raster->platform == PLATFORM_PS2)
 		ps2::writeNativeTexture(this, stream);
-	else if(this->raster->platform == PLATFORM_D3D8)
+	else
+#endif
+	if(this->raster->platform == PLATFORM_D3D8)
 		d3d8::writeNativeTexture(this, stream);
 	else if(this->raster->platform == PLATFORM_D3D9)
 		d3d9::writeNativeTexture(this, stream);
+#ifndef RW_PSP
 	else if(this->raster->platform == PLATFORM_XBOX)
 		xbox::writeNativeTexture(this, stream);
 	else if(this->raster->platform == PLATFORM_GL3)
 		gl3::writeNativeTexture(this, stream);
+#endif
 	else if(this->raster->platform == PLATFORM_PSP)
 		psp::writeNativeTexture(this, stream);
 	else
@@ -510,16 +519,20 @@ Texture::streamWriteNative(Stream *stream)
 uint32
 Texture::streamGetSizeNative(void)
 {
+#ifndef RW_PSP
 	if(this->raster->platform == PLATFORM_PS2)
 		return ps2::getSizeNativeTexture(this);
+#endif
 	if(this->raster->platform == PLATFORM_D3D8)
 		return d3d8::getSizeNativeTexture(this);
 	if(this->raster->platform == PLATFORM_D3D9)
 		return d3d9::getSizeNativeTexture(this);
+#ifndef RW_PSP
 	if(this->raster->platform == PLATFORM_XBOX)
 		return xbox::getSizeNativeTexture(this);
 	if(this->raster->platform == PLATFORM_GL3)
 		return gl3::getSizeNativeTexture(this);
+#endif
 	if(this->raster->platform == PLATFORM_PSP)
 		return psp::getSizeNativeTexture(this);
 	assert(0 && "unsupported platform");

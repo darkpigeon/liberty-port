@@ -1,4 +1,5 @@
 #include "common.h"
+#include <new>
 
 #include "main.h"
 #include "Draw.h"
@@ -109,7 +110,17 @@ CCamera::Init(void)
 	if ( !TheMemoryCard.m_bWantToLoad && !FrontEndMenuManager.m_bWantToRestart )
 #endif
 	{
-	#ifdef FIX_BUGS
+	#if defined(FIX_BUGS) && defined(PSP)
+		// a blank camera made just for the copy, not kept (58 KB): zeroed
+		// memory with the members constructed, as the static one below is
+		void *blankMem = calloc(1, sizeof(CCamera));
+		if (blankMem) {
+			CCamera *blank = ::new (blankMem) CCamera(0.f);
+			*this = *blank;
+			blank->~CCamera();
+			free(blankMem);
+		}
+	#elif defined(FIX_BUGS)
 		static const CCamera DummyCamera = CCamera(0.f);
 		*this = DummyCamera;
 	#else

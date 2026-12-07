@@ -622,7 +622,7 @@ do { \
 #define FixSaveDataBlock(fix_func, file, size) \
 do { \
 	ReadDataFromBufferPointer(buf, size); \
-	memset(work_buff2, 0, sizeof(work_buff2)); \
+	memset(work_buff2, 0, WORK_BUFF2_SIZE); \
 	buf2 = work_buff2; \
 	reserved = 0; \
 	MakeSpaceForSizeInBufferPointer(presize, buf2, postsize); \
@@ -644,7 +644,14 @@ do { \
 #define SkipPtr(from, to) to += 4; from += 8
 
 // unfortunately we need a 2nd buffer of the same size to store the fixed output ...
+#ifdef PSP
+// (only while a save is checked or converted: its 53 KB aren't kept)
+static uint8 *work_buff2;
+#define WORK_BUFF2_SIZE sizeof(work_buff)
+#else
 static uint8 work_buff2[sizeof(work_buff)];
+#define WORK_BUFF2_SIZE sizeof(work_buff2)
+#endif
 
 enum
 {
@@ -659,6 +666,11 @@ uint8
 GetSaveType(char *savename)
 {
 	uint8 save_type = SAVE_TYPE_NONE;
+#ifdef PSP
+	work_buff2 = (uint8*)malloc(WORK_BUFF2_SIZE);
+	if (work_buff2 == nil)
+		return SAVE_TYPE_32_BIT | SAVE_TYPE_MSVC;	// (no memory to check it: taken as it is, nothing converted)
+#endif
 	int file = CFileMgr::OpenFile(savename, "rb");
 
 	uint32 size;
@@ -714,6 +726,10 @@ GetSaveType(char *savename)
 	else
 		save_type |= SAVE_TYPE_GCC;
 
+#ifdef PSP
+	free(work_buff2);
+	work_buff2 = nil;
+#endif
 	return save_type;
 }
 
@@ -1009,6 +1025,11 @@ FixSave(int32 slot, uint8 save_type)
 {
 	if (save_type & SAVE_TYPE_32_BIT && save_type & SAVE_TYPE_MSVC)
 		return true;
+#ifdef PSP
+	work_buff2 = (uint8*)malloc(WORK_BUFF2_SIZE);
+	if (work_buff2 == nil)
+		return false;
+#endif
 
 	bool success = false;
 
@@ -1133,6 +1154,10 @@ FixSave(int32 slot, uint8 save_type)
 fail:;
 	CFileMgr::CloseFile(file_in);
 	CFileMgr::CloseFile(file_out);
+#ifdef PSP
+	free(work_buff2);
+	work_buff2 = nil;
+#endif
 
 	return success;
 }
