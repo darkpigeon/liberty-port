@@ -83,6 +83,12 @@ CEntity::~CEntity(void)
 	ResolveReferences();
 }
 
+bool
+CEntity::IsFence(void)
+{
+	return IsObject() && ::IsFence(GetModelIndex());
+}
+
 void
 CEntity::SetModelIndex(uint32 id)
 {
