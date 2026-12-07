@@ -460,6 +460,9 @@ pspLimitDeadBodies(void)
 {
 	if (pspDeadBodyLimit <= 0)
 		return;
+	// (also called while loading screens are drawn: no pools or player yet)
+	if (CPools::GetPedPool() == nil)
+		return;
 	CPed *player = FindPlayerPed();
 	int poolSize = CPools::GetPedPool()->GetSize();
 	int dead = 0;

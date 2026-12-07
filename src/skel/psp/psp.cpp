@@ -2214,7 +2214,10 @@ memoryMaintenance(void)
 	}
 	pspAfterCutsceneStep();	// after CLEAR_CUTSCENE (pspCutsceneCleared)
 	pspRefillStep();	// after CLEAR_CUTSCENE, leaving an interior
-	pspLimitDeadBodies();	// dead_body_limit (Population.cpp)
+	// (this runs for loading screens too: the pools don't exist before the
+	// game starts and are deleted while it restarts or loads a save)
+	if(gGameState == GS_PLAYING_GAME && !FrontEndMenuManager.m_bWantToRestart)
+		pspLimitDeadBodies();	// dead_body_limit (Population.cpp)
 	if(emergencyReserve == nil && pspFreeHeapKB() >= RESERVE_SIZE/1024 + RESERVE_MARGIN_KB){
 		emergencyReserve = __real_malloc(RESERVE_SIZE);
 		if(emergencyReserve){
