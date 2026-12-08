@@ -2,9 +2,9 @@ name: Build PSP EBOOT
 
 on:
   push:
-    branches: [master, psp]
+    branches: [master, psp, psp2]
   pull_request:
-    branches: [master, psp]
+    branches: [master, psp, psp2]
   workflow_dispatch:
 
 jobs:

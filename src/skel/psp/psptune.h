@@ -116,6 +116,8 @@ int pspStreamingBudget(void);	// bytes for streamed models
 void pspMemMark(const char *what);	// logs heap use
 void pspTxdToVram(int slot, const char *what);	// a loaded TXD's textures into the free VRAM (psp.cpp)
 void pspMeasureFixedData(int step);	// PSP-1000: measures the fixed game data while loading (psp.cpp)
+void pspMakeRoomForMenu(void);	// free/defragment heap before loading pause menu TXDs (psp.cpp)
+void pspSetMenuLoading(bool on);	// allow memFailed street release while loading menu TXDs (psp.cpp)
 int pspSfxCacheUsedKB(void);
 extern int pspChaseSounds;	// chase_sounds in psp_settings.txt (psp.cpp)
 extern int pspDeadBodyLimit;	// dead_body_limit in psp_settings.txt (psp.cpp)

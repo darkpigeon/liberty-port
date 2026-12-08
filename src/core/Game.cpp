@@ -561,6 +561,9 @@ bool CGame::Initialise(const char* datFile)
 	CDraw::ms_fLODDistance = 500.0f;
 
 	LoadingScreen("Loading the Game", "Setup streaming", nil);
+#ifdef PSP_LITE
+	pspMeasureFixedData(0);
+#endif
 	CStreaming::Init();
 	CStreaming::LoadInitialVehicles();
 	CStreaming::LoadInitialPeds();
@@ -574,9 +577,15 @@ bool CGame::Initialise(const char* datFile)
 #endif
 
 	LoadingScreen("Loading the Game", "Load animations", GetRandomSplashScreen());
+#ifdef PSP_LITE
+	pspMeasureFixedData(1);
+#endif
 	PUSH_MEMID(MEMID_ANIMATION);
 	CAnimManager::LoadAnimFiles();
 	POP_MEMID();
+#ifdef PSP_LITE
+	pspMeasureFixedData(2);
+#endif
 
 	CPed::Initialise();
 	CRouteNode::Initialise();

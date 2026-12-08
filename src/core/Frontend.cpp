@@ -34,6 +34,9 @@
 #include "Messages.h"
 #include "FileLoader.h"
 #include "frontendoption.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#endif
 
 // Game has colors inlined in code.
 // For easier modification we collect them here:
@@ -3624,6 +3627,10 @@ CMenuManager::LoadAllTextures()
 	CStreaming::MakeSpaceFor(350 * CDSTREAM_SECTOR_SIZE); // twice of it in mobile
 	CStreaming::ImGonnaUseStreamingMemory();
 	CGame::TidyUpMemory(false, true);
+#ifdef PSP
+	pspMakeRoomForMenu();
+	pspSetMenuLoading(true);
+#endif
 	CTxdStore::PushCurrentTxd();
 	int frontendTxdSlot = CTxdStore::FindTxdSlot("frontend");
 
@@ -3631,17 +3638,21 @@ CMenuManager::LoadAllTextures()
 		frontendTxdSlot = CTxdStore::AddTxdSlot("frontend");
 
 	printf("LOAD frontend\n");
-	CTxdStore::LoadTxd(frontendTxdSlot, "MODELS/FRONTEND.TXD");
-	CTxdStore::AddRef(frontendTxdSlot);
-	CTxdStore::SetCurrentTxd(frontendTxdSlot);
+	bool frontendLoaded = CTxdStore::LoadTxd(frontendTxdSlot, "MODELS/FRONTEND.TXD");
+	if (frontendLoaded) {
+		CTxdStore::AddRef(frontendTxdSlot);
+		CTxdStore::SetCurrentTxd(frontendTxdSlot);
+	}
 #if GTA_VERSION < GTA3_PC_11
 	CStreaming::IHaveUsedStreamingMemory();
 	CTimer::Update();
 #endif
 
-	for (int i = 0; i < ARRAY_SIZE(FrontendFilenames); i++) {
-		m_aFrontEndSprites[i].SetTexture(FrontendFilenames[i][0], FrontendFilenames[i][1]);
-		m_aFrontEndSprites[i].SetAddressing(rwTEXTUREADDRESSBORDER);
+	if (frontendLoaded) {
+		for (int i = 0; i < ARRAY_SIZE(FrontendFilenames); i++) {
+			m_aFrontEndSprites[i].SetTexture(FrontendFilenames[i][0], FrontendFilenames[i][1]);
+			m_aFrontEndSprites[i].SetAddressing(rwTEXTUREADDRESSBORDER);
+		}
 	}
 
 #ifdef GAMEPAD_MENU
@@ -3654,27 +3665,30 @@ CMenuManager::LoadAllTextures()
 		menuTxdSlot = CTxdStore::AddTxdSlot("menu");
 
 	printf("LOAD sprite\n");
-	CTxdStore::LoadTxd(menuTxdSlot, "MODELS/MENU.TXD");
-	CTxdStore::AddRef(menuTxdSlot);
-	CTxdStore::SetCurrentTxd(menuTxdSlot);
+	if (CTxdStore::LoadTxd(menuTxdSlot, "MODELS/MENU.TXD")) {
+		CTxdStore::AddRef(menuTxdSlot);
+		CTxdStore::SetCurrentTxd(menuTxdSlot);
 
-	for (int i = 0; i < ARRAY_SIZE(MenuFilenames); i++) {
-		m_aMenuSprites[i].SetTexture(MenuFilenames[i][0], MenuFilenames[i][1]);
-		m_aMenuSprites[i].SetAddressing(rwTEXTUREADDRESSBORDER);
+		for (int i = 0; i < ARRAY_SIZE(MenuFilenames); i++) {
+			m_aMenuSprites[i].SetTexture(MenuFilenames[i][0], MenuFilenames[i][1]);
+			m_aMenuSprites[i].SetAddressing(rwTEXTUREADDRESSBORDER);
+		}
+#ifdef MENU_MAP
+		static bool menuOptionAdded = false;
+		for (int i = 0; i < ARRAY_SIZE(MapFilenames); i++) {
+			RwTexture *firstTile;
+			if (!menuOptionAdded && (firstTile = RwTextureRead(MapFilenames[i][0], MapFilenames[i][1]))) {
+				RwTextureDestroy(firstTile);
+				FrontendOptionSetCursor(MENUPAGE_PAUSE_MENU, 2, false);
+				FrontendOptionAddBuiltinAction("FEG_MAP", MENUACTION_CHANGEMENU, MENUPAGE_MAP, SAVESLOT_NONE);
+				menuOptionAdded = true;
+			}
+			m_aMapSprites[i].SetTexture(MapFilenames[i][0], MapFilenames[i][1]);
+			m_aMapSprites[i].SetAddressing(rwTEXTUREADDRESSBORDER);
+		}
+#endif
 	}
 #ifdef MENU_MAP
-	static bool menuOptionAdded = false;
-	for (int i = 0; i < ARRAY_SIZE(MapFilenames); i++) {
-		RwTexture *firstTile;
-		if (!menuOptionAdded && (firstTile = RwTextureRead(MapFilenames[i][0], MapFilenames[i][1]))) {
-			RwTextureDestroy(firstTile);
-			FrontendOptionSetCursor(MENUPAGE_PAUSE_MENU, 2, false);
-			FrontendOptionAddBuiltinAction("FEG_MAP", MENUACTION_CHANGEMENU, MENUPAGE_MAP, SAVESLOT_NONE);
-			menuOptionAdded = true;
-		}
-		m_aMapSprites[i].SetTexture(MapFilenames[i][0], MapFilenames[i][1]);
-		m_aMapSprites[i].SetAddressing(rwTEXTUREADDRESSBORDER);
-	}
 	fMapSize = SCREEN_HEIGHT * 2.0f;
 	fMapCenterX = 0.0f;
 	fMapCenterY = 0.0f;
@@ -3683,6 +3697,9 @@ CMenuManager::LoadAllTextures()
 	CStreaming::IHaveUsedStreamingMemory();
 	CTimer::Update();
 #endif
+#ifdef PSP
+	pspSetMenuLoading(false);
+#endif
 	m_bSpritesLoaded = true;
 	CTxdStore::PopCurrentTxd();
 }
@@ -3690,7 +3707,7 @@ CMenuManager::LoadAllTextures()
 #ifdef GAMEPAD_MENU
 const char* controllerTypesPaths[] = {
 	nil,
-	"MODELS/FRONTEND_DS3.TXD",
+	nil,
 	"MODELS/FRONTEND_DS4.TXD",
 	"MODELS/FRONTEND_X360.TXD",
 	"MODELS/FRONTEND_XONE.TXD",
@@ -3705,7 +3722,7 @@ CMenuManager::LoadController(int8 type)
 	case CONTROLLER_DUALSHOCK2:
 	case CONTROLLER_DUALSHOCK3:
 	case CONTROLLER_DUALSHOCK4:
-		CFont::LoadButtons("MODELS/PS3BTNS.TXD");
+		CFont::LoadButtons(nil);
 		break;
 	case CONTROLLER_NINTENDO_SWITCH:
 		CFont::LoadButtons("MODELS/NSWBTNS.TXD");
@@ -3742,16 +3759,20 @@ CMenuManager::LoadController(int8 type)
 		txdSlot = frontend_controller;
 		if (txdSlot == -1)
 			txdSlot = CTxdStore::AddTxdSlot("frontend_controller");
-		CTxdStore::LoadTxd(txdSlot, controllerTypesPaths[type]);
-		CTxdStore::AddRef(txdSlot);
+		if (CTxdStore::LoadTxd(txdSlot, controllerTypesPaths[type]))
+			CTxdStore::AddRef(txdSlot);
+		else
+			txdSlot = CTxdStore::FindTxdSlot("frontend");
 	}
 
 	assert(txdSlot != -1);
 	// Load new textures
-	CTxdStore::SetCurrentTxd(txdSlot);
-	for (int i = FE_CONTROLLER; i <= FE_ARROWS4; i++) {
-		m_aFrontEndSprites[i].SetTexture(FrontendFilenames[i][0], FrontendFilenames[i][1]);
-		m_aFrontEndSprites[i].SetAddressing(rwTEXTUREADDRESSBORDER);
+	if (CTxdStore::GetSlot(txdSlot)->texDict != nil) {
+		CTxdStore::SetCurrentTxd(txdSlot);
+		for (int i = FE_CONTROLLER; i <= FE_ARROWS4; i++) {
+			m_aFrontEndSprites[i].SetTexture(FrontendFilenames[i][0], FrontendFilenames[i][1]);
+			m_aFrontEndSprites[i].SetAddressing(rwTEXTUREADDRESSBORDER);
+		}
 	}
 }
 #endif // GAMEPAD_MENU

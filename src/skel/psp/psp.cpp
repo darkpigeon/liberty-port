@@ -1075,7 +1075,14 @@ static struct {
 	int unloadedForReserve;	// unused models unloaded for the reserve
 	int numReleased;
 	int16 released[64];	// mark_model_as_no_longer_needed / unload_special_character since
+	bool loadingMenu;	// inside CMenuManager::LoadAllTextures (not drawing the 3D scene)
 } memState;
+
+void
+pspSetMenuLoading(bool on)
+{
+	memState.loadingMenu = on;
+}
 
 // The buildings and dummies of the whole map give their models back (the
 // game streams in again what's in view), then the unused models go: the one
@@ -1116,7 +1123,10 @@ memFailed(size_t size, int attempt)
 		// (the names of what goes, and what was loading: the line is
 		// written before anything is unloaded, in case that goes wrong)
 		char loading[40];
-		pspStreamName(pspConvertingModel, loading, sizeof(loading));
+		if(pspConvertingModel < 0 && memState.loadingMenu)
+			strcpy(loading, "menu");
+		else
+			pspStreamName(pspConvertingModel, loading, sizeof(loading));
 		char b[320];
 		snprintf(b, sizeof(b), "memory: %u bytes failed (asked at %08x, loading %s, part %d, largest free %d KB), unloading:",
 			(unsigned)size, (unsigned)(uintptr)memFailedCaller, loading, pspLastLap, pspLargestFreeKB(1024));
@@ -1136,6 +1146,8 @@ memFailed(size_t size, int attempt)
 				len += snprintf(b + len, sizeof(b) - len, " %s", name);
 			}
 		}
+		if(n > 0)
+			rw::psp::geFlushFreesNow();
 		inRelease = false;
 		snprintf(b + len, sizeof(b) - len, " (%d), trying again\n", n);
 		pspLog(n > 0 ? b : " nothing\n");
@@ -1147,11 +1159,12 @@ memFailed(size_t size, int attempt)
 	}
 	// Nothing unused left, and the free memory is in pieces too small (a
 	// mission loading its cutscene characters before the cutscene's own
-	// clean-up: OUT OF MEMORY on CSmerc2.txd in The Party). While a model
-	// is being loaded (not while drawing), let the streets go as a cutscene
-	// does, once a frame, before the reserve.
+	// clean-up: OUT OF MEMORY on CSmerc2.txd in The Party, or opening the
+	// pause menu when buildings fragment the heap). While a model or menu
+	// TXD is being loaded (not while drawing), let the streets go as a
+	// cutscene does, once a frame, before the reserve.
 	if(pspMainThread >= 0 && sceKernelGetThreadId() == pspMainThread && !inRelease && !memState.streetsLetGo &&
-	   pspConvertingModel >= 0){
+	   (pspConvertingModel >= 0 || (memState.loadingMenu && gGameState == GS_PLAYING_GAME && !FrontEndMenuManager.m_bGameNotLoaded && !FrontEndMenuManager.m_bRenderGameInMenu))){
 		memState.streetsLetGo = true;
 		inRelease = true;
 		int freeKB = pspFreeHeapKB(), largest = pspLargestFreeKB(1024);
@@ -1159,11 +1172,15 @@ memFailed(size_t size, int attempt)
 		int n = 0;
 		while(n < 256 && CStreaming::RemoveModelForMemory())
 			n++;
+		rw::psp::geFlushFreesNow();
 		inRelease = false;
 		batches = 0;
 		char b[192];
 		char loading[40];
-		pspStreamName(pspConvertingModel, loading, sizeof(loading));
+		if(pspConvertingModel < 0 && memState.loadingMenu)
+			strcpy(loading, "menu");
+		else
+			pspStreamName(pspConvertingModel, loading, sizeof(loading));
 		snprintf(b, sizeof(b), "memory: nothing unused left for %s: the streets let go, %d models unloaded, %d KB free (largest %d KB) -> %d KB free (largest %d KB)\n",
 			loading, n, freeKB, largest, pspFreeHeapKB(), pspLargestFreeKB(1024));
 		pspLog(b);
@@ -1673,6 +1690,57 @@ pspMakeRoomForCutscene(int needKB)
 			freeKB, largest, pspFreeHeapKB(), pspLargestFreeKB(8192));
 	}else
 		snprintf(b, sizeof(b), "memory for the cutscene: %d KB free, largest block %d KB\n", freeKB, largest);
+	pspLog(b);
+	pspLogFlush();
+}
+
+// Before loading the pause menu's textures (FRONTEND.TXD + MENU.TXD,
+// ~1.5 MB including sixteen 64 KB textures): free enough contiguous space so
+// fragmented street models don't exhaust the heap on the PSP-1000. Unlike
+// cutscenes, cars and pedestrians stay untouched; only non-playing cached SFX
+// samples, unused streamed models, and (if still tight or fragmented)
+// building/dummy RwObjects are released.
+void
+pspMakeRoomForMenu(void)
+{
+	if(pspHeapTotalKB == 0 || gGameState != GS_PLAYING_GAME ||
+	   FrontEndMenuManager.m_bGameNotLoaded || FrontEndMenuManager.m_bRenderGameInMenu)
+		return;
+	rw::psp::geFlushFreesNow();
+	const int needFreeKB = 2560;
+	const int needLargestKB = 512;
+	int freeBefore = pspFreeHeapKB();
+	int largestBefore = pspLargestFreeKB(1024);
+	if(freeBefore >= needFreeKB && largestBefore >= needLargestKB)
+		return;
+
+	int sfxKB = pspTune.audio ? pspSfxCacheFlush() : 0;
+	int n = 0;
+	int largest = largestBefore;
+	while(n < 512 && (pspFreeHeapKB() < needFreeKB || largest < needLargestKB)){
+		if(!CStreaming::RemoveModelForMemory())
+			break;
+		n++;
+		if((n & 15) == 0){
+			rw::psp::geFlushFreesNow();
+			largest = pspLargestFreeKB(1024);
+		}
+	}
+	rw::psp::geFlushFreesNow();
+	bool letGo = false;
+	if(pspFreeHeapKB() < needFreeKB || pspLargestFreeKB(1024) < needLargestKB){
+		letGo = true;
+		pspLetStreetsGo();
+		int k = 0;
+		while(k < 512 && CStreaming::RemoveModelForMemory())
+			k++;
+		n += k;
+		rw::psp::geFlushFreesNow();
+	}
+	char b[240];
+	snprintf(b, sizeof(b), "memory: room for pause menu: %d KB sfx, %d models unloaded%s; %d KB free (largest %d KB) -> %d KB free (largest %d KB)\n",
+		sfxKB, n, letGo ? " (streets let go)" : "",
+		freeBefore, largestBefore, pspFreeHeapKB(), pspLargestFreeKB(1024));
 	pspLog(b);
 	pspLogFlush();
 }
@@ -3914,6 +3982,8 @@ realMain(int argc, char *argv[])
 						TRACE("gGameState = GS_INIT_PLAYING_GAME;");
 					}
 					if(FrontEndMenuManager.m_bWantToLoad){
+						FrontEndMenuManager.UnloadTextures();
+						rw::psp::geFlushFreesNow();
 						InitialiseGame();
 						FrontEndMenuManager.m_bGameNotLoaded = false;
 						gGameState = GS_PLAYING_GAME;
@@ -3923,6 +3993,8 @@ realMain(int argc, char *argv[])
 					break;
 
 				case GS_INIT_PLAYING_GAME:
+					FrontEndMenuManager.UnloadTextures();
+					rw::psp::geFlushFreesNow();
 					InitialiseGame();
 					FrontEndMenuManager.m_bGameNotLoaded = false;
 					gGameState = GS_PLAYING_GAME;
