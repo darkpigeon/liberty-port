@@ -24,6 +24,115 @@
 bool CPlayerPed::bDontAllowWeaponChange;
 #endif
 
+#ifdef PSP
+// Over-the-shoulder free aim, inspired by ClassicAxis (_AG / gennariarmando).
+// Hold R, then press d-pad down. It lasts until R is released. Camera: Cam.cpp
+bool pspShoulderAim;
+bool pspShoulderAimReset;
+static bool pspPreviousMouseCam;
+
+static bool
+PspIsShoulderWeapon(eWeaponType weapon)
+{
+	return weapon == WEAPONTYPE_COLT45 || weapon == WEAPONTYPE_UZI ||
+		weapon == WEAPONTYPE_SHOTGUN || weapon == WEAPONTYPE_AK47 ||
+		weapon == WEAPONTYPE_FLAMETHROWER;
+}
+
+static bool
+PspUsing1stPersonWeaponMode(void)
+{
+	int16 mode = TheCamera.PlayerWeaponMode.Mode;
+	return mode == CCam::MODE_SNIPER || mode == CCam::MODE_SNIPER_RUNABOUT ||
+		mode == CCam::MODE_ROCKETLAUNCHER || mode == CCam::MODE_ROCKETLAUNCHER_RUNABOUT ||
+		mode == CCam::MODE_M16_1STPERSON || mode == CCam::MODE_M16_1STPERSON_RUNABOUT ||
+		mode == CCam::MODE_HELICANNON_1STPERSON;
+}
+
+static void
+PspExitShoulderAim(CPlayerPed *ped)
+{
+	pspShoulderAim = false;
+	pspShoulderAimReset = false;
+	CCamera::m_bUseMouse3rdPerson = pspPreviousMouseCam;
+	if (ped) {
+		if (ped->GetPedState() == PED_AIM_GUN || ped->GetPedState() == PED_ATTACK)
+			ped->ClearPointGunAt();
+		else {
+			ped->ClearLookFlag();
+			ped->ClearAimFlag();
+		}
+	}
+}
+
+static void
+PspUpdateShoulderAim(CPlayerPed *ped, CPad *pad)
+{
+	extern int pspFreeAimReq;
+	extern bool pspOrbitCam;
+
+	int32 camMode = TheCamera.Cams[TheCamera.ActiveCam].Mode;
+	PedState state = ped->GetPedState();
+	bool allowed = ped == FindPlayerPed() && pad && !pad->ArePlayerControlsDisabled() &&
+		pad->GetTarget() && !pad->GetLookBehindForPed() &&
+		!ped->bInVehicle && !ped->bIsDucking && !ped->bIsInTheAir && !ped->m_pFire &&
+		(state == PED_NONE || state == PED_IDLE || state == PED_ATTACK || state == PED_AIM_GUN) &&
+		ped->m_nSelectedWepSlot == ped->m_currentWeapon &&
+		PspIsShoulderWeapon(ped->GetWeapon()->m_eWeaponType) &&
+		!TheCamera.m_WideScreenOn && !PspUsing1stPersonWeaponMode() &&
+		(camMode == CCam::MODE_FOLLOWPED || camMode == CCam::MODE_SYPHON ||
+		 camMode == CCam::MODE_SYPHON_CRIM_IN_FRONT ||
+		 camMode == CCam::MODE_SPECIAL_FIXED_FOR_SYPHON);
+
+	if (!pspShoulderAim) {
+		if (allowed && pspFreeAimReq) {
+			ped->ClearWeaponTarget();	// drop the lock-on
+			pspPreviousMouseCam = CCamera::m_bUseMouse3rdPerson;
+			CCamera::m_bUseMouse3rdPerson = true;	// shots and crosshair follow the screen
+			pspOrbitCam = false;
+			pspShoulderAim = true;
+			pspShoulderAimReset = true;
+		}
+	} else if (!allowed) {
+		PspExitShoulderAim(ped);
+	}
+}
+
+// Turn Claude to the camera and point the weapon where the crosshair is
+static void
+PspShoulderAimPed(CPlayerPed *ped)
+{
+	CCam &cam = TheCamera.Cams[TheCamera.ActiveCam];
+	// the camera has not switched over yet on the first frame
+	if (cam.Mode != CCam::MODE_FOLLOWPED)
+		return;
+
+	float heading = CGeneral::LimitRadianAngle(Atan2(-cam.Front.x, cam.Front.y));
+	ped->m_fRotationCur = heading;
+	ped->m_fRotationDest = heading;
+	ped->SetHeading(heading);
+
+#ifdef FREE_CAM
+	ped->m_cachedCamSource = cam.Source;
+	ped->m_cachedCamFront = cam.Front;
+	ped->m_cachedCamUp = cam.Up;
+	ped->m_bFreeAimActive = true;
+#endif
+
+	bool reloading = ped->GetWeapon()->m_eWeaponState == WEAPONSTATE_RELOADING ||
+		RpAnimBlendClumpGetAssociation(ped->GetClump(), ANIM_STD_HGUN_RELOAD) ||
+		RpAnimBlendClumpGetAssociation(ped->GetClump(), ANIM_STD_AK_RELOAD);
+	if (!reloading) {
+		ped->SetLookFlag(heading, true);
+		ped->SetAimFlag(heading);
+		ped->SetLookTimer(INT32_MAX);
+		ped->m_fFPSMoveHeading = TheCamera.Find3rdPersonQuickAimPitch();
+		if (ped->GetPedState() != PED_ATTACK && ped->GetPedState() != PED_AIM_GUN)
+			ped->SetPointGunAt(nil);
+	}
+}
+#endif
+
 const uint32 CPlayerPed::nSaveStructSize =
 #ifdef COMPATIBLE_SAVES
 	1520;
@@ -33,6 +142,10 @@ const uint32 CPlayerPed::nSaveStructSize =
 
 CPlayerPed::~CPlayerPed()
 {
+#ifdef PSP
+	if (pspShoulderAim)
+		PspExitShoulderAim(nil);
+#endif
 	delete m_pWanted;
 }
 
@@ -1088,6 +1201,9 @@ CPlayerPed::ProcessPlayerWeapon(CPad *padUsed)
 
 	// Rotate player/arm when shooting. We don't have auto-rotation anymore
 	if (CCamera::m_bUseMouse3rdPerson && CCamera::bFreeCam &&
+#ifdef PSP
+		!pspShoulderAim &&
+#endif
 		m_nSelectedWepSlot == m_currentWeapon && m_nMoveState != PEDMOVE_SPRINT) {
 
 		// Weapons except throwable and melee ones
@@ -1153,6 +1269,11 @@ CPlayerPed::ProcessPlayerWeapon(CPad *padUsed)
 			ClearPointGunAt();
 		}
 	}
+#endif
+
+#ifdef PSP
+	if (pspShoulderAim)
+		PspShoulderAimPed(this);
 #endif
 
 	if (padUsed->GetTarget() && m_nSelectedWepSlot == m_currentWeapon && m_nMoveState != PEDMOVE_SPRINT) {
@@ -1294,6 +1415,11 @@ CPlayerPed::PlayerControlZelda(CPad *padUsed)
 void
 CPlayerPed::ProcessControl(void)
 {
+#ifdef PSP
+	if (this == FindPlayerPed())
+		PspUpdateShoulderAim(this, CPad::GetPad(0));
+#endif
+
 	if (m_nEvadeAmount != 0)
 		--m_nEvadeAmount;
 
@@ -1384,6 +1510,14 @@ CPlayerPed::ProcessControl(void)
 		case PED_FIGHT:
 		case PED_AIM_GUN:
 			if (!RpAnimBlendClumpGetFirstAssociation(GetClump(), ASSOC_BLOCK)) {
+#ifdef PSP
+				if (pspShoulderAim) {
+					// one nub: it aims, so Claude stands still
+					m_fMoveSpeed = 0.0f;
+					SetMoveState(PEDMOVE_STILL);
+					SetRealMoveAnim();
+				} else
+#endif
 				if (TheCamera.Cams[0].Using3rdPersonMouseCam()
 #ifdef FREE_CAM
 					&& !CCamera::bFreeCam

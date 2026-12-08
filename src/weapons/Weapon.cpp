@@ -76,6 +76,15 @@ Find3rdPersonCamTargetVectorFromCachedVectors(float dist, CVector pos, CVector& 
 }
 #endif
 
+#ifdef PSP
+extern bool pspShoulderAim;
+static bool
+PspShoulderFreeAim(CEntity *shooter)
+{
+	return pspShoulderAim && shooter == FindPlayerPed();
+}
+#endif
+
 CWeaponInfo *
 CWeapon::GetInfo()
 {
@@ -617,11 +626,15 @@ CWeapon::FireInstantHit(CEntity *shooter, CVector *fireSource)
 		ahead.Normalise();
 #endif
 	}
-	else if ( shooter == FindPlayerPed() && TheCamera.Cams[0].Using3rdPersonMouseCam()  )
+	else if ( shooter == FindPlayerPed() && TheCamera.Cams[TheCamera.ActiveCam].Using3rdPersonMouseCam()  )
 	{
 		CVector src, trgt;
 #ifdef FREE_CAM
+#ifdef PSP
+		if (CCamera::bFreeCam && !PspShoulderFreeAim(shooter)) {
+#else
 		if (CCamera::bFreeCam) {
+#endif
 			CPlayerPed *shooterPed = (CPlayerPed*)shooter;
 			Find3rdPersonCamTargetVectorFromCachedVectors(info->m_fRange, *fireSource, src, trgt, shooterPed->m_cachedCamSource, shooterPed->m_cachedCamFront, shooterPed->m_cachedCamUp);
 			if ((shooterPed->m_pedIK.m_flags & CPedIK::GUN_POINTED_SUCCESSFULLY) == 0) {
@@ -647,7 +660,15 @@ CWeapon::FireInstantHit(CEntity *shooter, CVector *fireSource)
 #endif
 
 		CWorld::bIncludeDeadPeds = true;
+#ifdef PSP
+		if (PspShoulderFreeAim(shooter))
+			CWorld::pIgnoreEntity = shooter;
+#endif
 		ProcessLineOfSight(src, trgt,point, victim, m_eWeaponType, shooter, true, true, true, true, true, true, false);
+#ifdef PSP
+		if (PspShoulderFreeAim(shooter))
+			CWorld::pIgnoreEntity = nil;
+#endif
 		CWorld::bIncludeDeadPeds = false;
 
 		int32 rotSpeed = 1;
@@ -1241,11 +1262,15 @@ CWeapon::FireShotgun(CEntity *shooter, CVector *fireSource)
 		CColPoint point;
 		CEntity *victim;
 
-		if ( shooter == FindPlayerPed() && TheCamera.Cams[0].Using3rdPersonMouseCam() )
+		if ( shooter == FindPlayerPed() && TheCamera.Cams[TheCamera.ActiveCam].Using3rdPersonMouseCam() )
 		{
 			CVector Left;
 #ifdef FREE_CAM
+#ifdef PSP
+			if (CCamera::bFreeCam && !PspShoulderFreeAim(shooter)) {
+#else
 			if (CCamera::bFreeCam) {
+#endif
 				CPlayerPed* shooterPed = (CPlayerPed*)shooter;
 				Find3rdPersonCamTargetVectorFromCachedVectors(1.0f, *fireSource, source, target, shooterPed->m_cachedCamSource, shooterPed->m_cachedCamFront, shooterPed->m_cachedCamUp);
 				Left = CrossProduct(shooterPed->m_cachedCamFront, shooterPed->m_cachedCamUp);
@@ -1262,7 +1287,15 @@ CWeapon::FireShotgun(CEntity *shooter, CVector *fireSource)
 			target *= info->m_fRange;
 			target += source;
 
+#ifdef PSP
+			if (PspShoulderFreeAim(shooter))
+				CWorld::pIgnoreEntity = shooter;
+#endif
 			ProcessLineOfSight(source, target, point, victim, m_eWeaponType, shooter, true, true, true, true, true, true, false);
+#ifdef PSP
+			if (PspShoulderFreeAim(shooter))
+				CWorld::pIgnoreEntity = nil;
+#endif
 		}
 		else
 		{
@@ -1568,10 +1601,14 @@ CWeapon::FireAreaEffect(CEntity *shooter, CVector *fireSource)
 	CVector target;
 	CVector dir;
 
-	if ( shooter == FindPlayerPed() && TheCamera.Cams[0].Using3rdPersonMouseCam() )
+	if ( shooter == FindPlayerPed() && TheCamera.Cams[TheCamera.ActiveCam].Using3rdPersonMouseCam() )
 	{
 #ifdef FREE_CAM
+#ifdef PSP
+		if (CCamera::bFreeCam && !PspShoulderFreeAim(shooter)) {
+#else
 		if (CCamera::bFreeCam) {
+#endif
 			CPlayerPed *shooterPed = (CPlayerPed*)shooter;
 			Find3rdPersonCamTargetVectorFromCachedVectors(info->m_fRange, *fireSource, source, target, shooterPed->m_cachedCamSource, shooterPed->m_cachedCamFront, shooterPed->m_cachedCamUp);
 		}

@@ -1610,12 +1610,13 @@ void overlayBegin(void); void overlayEnd(void); int32 overlayReplay(void); void 
 // frame in between reuses the GE commands of the last one. Not while
 // aiming: the crosshair has to follow the camera every frame.
 bool pspCheatMenuOpen(void);
+extern bool pspShoulderAim;
 static void
 pspRender2dStuff(void)
 {
 	static bool drewLast;
 	static float skippedStep;
-	bool live = !pspTune.halfRateHud || pspCheatMenuOpen() || CTimer::GetIsPaused();
+	bool live = !pspTune.halfRateHud || pspCheatMenuOpen() || CTimer::GetIsPaused() || pspShoulderAim;
 	int mode = TheCamera.Cams[TheCamera.ActiveCam].Mode;
 	if(mode == CCam::MODE_SNIPER || mode == CCam::MODE_SNIPER_RUNABOUT ||
 	   mode == CCam::MODE_ROCKETLAUNCHER || mode == CCam::MODE_ROCKETLAUNCHER_RUNABOUT ||
