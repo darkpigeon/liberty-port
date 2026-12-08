@@ -3162,6 +3162,7 @@ void HandleExit()
 
 int pspRadioStep;	// d-pad left in a vehicle: previous radio station (MusicManager.cpp)
 bool pspOrbitCam;	// L + nub on foot: the camera turned around the player (Cam.cpp)
+int pspFreeAimReq;	// R + d-pad down on foot: over-the-shoulder free aim (PlayerPed.cpp)
 
 // The PSP controller, read like a PS2 pad (CPad::AffectFromStandardPad: every
 // controller setup reads it as on the PS2). The PSP has one stick and two
@@ -3169,7 +3170,7 @@ bool pspOrbitCam;	// L + nub on foot: the camera turned around the player (Cam.c
 // combinations, like Liberty City Stories on the PSP:
 //
 //  on foot     Cross sprint, Square jump, Circle fire, Triangle enter vehicle,
-//              R target, L camera behind, L + R look behind,
+//              R target, R + d-pad down free aim, L camera behind, L + R look behind,
 //              L + nub turn the camera, d-pad left / right weapon (L2 / R2)
 //  in vehicle  Cross accelerate, Square brake, Circle fire / drive-by,
 //              Triangle exit, R handbrake, L + nub look left / right / behind,
@@ -3228,6 +3229,7 @@ void CapturePad(RwInt32 padID)
 
 	bool menu = FrontEndMenuManager.m_bMenuActive;
 	if(menu || gGameState != GS_PLAYING_GAME){
+		pspFreeAimReq = 0;
 		s.DPadUp = !!(b & PSP_CTRL_UP);
 		s.DPadDown = !!(b & PSP_CTRL_DOWN);
 		s.DPadLeft = !!(b & PSP_CTRL_LEFT);
@@ -3250,6 +3252,7 @@ void CapturePad(RwInt32 padID)
 			veh = player->m_pMyVehicle;
 		if(veh){
 			pspOrbitCam = false;
+			pspFreeAimReq = 0;
 			// L is only a modifier here: L + nub looks around, the nub doesn't steer then
 			s.LeftBumper = false;
 			if(lHeld){
@@ -3277,11 +3280,18 @@ void CapturePad(RwInt32 padID)
 			s.LeftThumb = !!(b & PSP_CTRL_DOWN);	// horn / siren
 			s.RightThumb = !!(b & PSP_CTRL_UP);	// sub-mission (taxi, vigilante, ...)
 		}else{
+			int camMode = TheCamera.Cams[TheCamera.ActiveCam].Mode;
+			bool firstPersonAim = camMode == CCam::MODE_SNIPER || camMode == CCam::MODE_SNIPER_RUNABOUT ||
+				camMode == CCam::MODE_ROCKETLAUNCHER || camMode == CCam::MODE_ROCKETLAUNCHER_RUNABOUT ||
+				camMode == CCam::MODE_M16_1STPERSON || camMode == CCam::MODE_M16_1STPERSON_RUNABOUT ||
+				camMode == CCam::MODE_HELICANNON_1STPERSON;
+			// R + d-pad down on foot: over-the-shoulder free aim (PlayerPed.cpp)
+			pspFreeAimReq = rHeld && !lHeld && !firstPersonAim && (arrowsPressed & PSP_CTRL_DOWN);
 			// d-pad left / right: previous / next weapon, or the next target (L2 / R2)
 			s.LeftTrigger = (b & PSP_CTRL_LEFT) ? 1.0f : 0.0f;
 			s.RightTrigger = (b & PSP_CTRL_RIGHT) ? 1.0f : 0.0f;
 			s.DPadUp = !!(b & PSP_CTRL_UP);
-			s.DPadDown = !!(b & PSP_CTRL_DOWN);
+			s.DPadDown = (rHeld && !firstPersonAim) ? false : !!(b & PSP_CTRL_DOWN);
 			if(lHeld && rHeld){
 				// L + R: look behind (the PS2's R3)
 				s.LeftBumper = s.RightBumper = false;
