@@ -5,6 +5,12 @@
 #include "Streaming.h"
 #include "RwHelper.h"
 #include "TxdStore.h"
+#include "FileMgr.h"
+#ifdef PSP
+#include <errno.h>
+#include <pspthreadman.h>
+#include <unistd.h>
+#endif
 
 CPool<TxdDef,TxdDef> *CTxdStore::ms_pTxdPool;
 RwTexDictionary *CTxdStore::ms_pStoredTxd;
@@ -144,9 +150,31 @@ CTxdStore::LoadTxd(int slot, const char *filename)
 
 	ret = false;
 	_rwD3D8TexDictionaryEnableRasterFormatConversion(true);
+#ifdef PSP
+	// (the game retried for ever: a file that couldn't be opened, for a
+	// moment or at all, froze it with nothing in the log. A few tries over
+	// about a second, then the slot stays empty and it's logged.)
+	int tries = 0;
+	for(;;){
+		stream = RwStreamOpen(rwSTREAMFILENAME, rwSTREAMREAD, filename);
+		if(stream)
+			break;
+		int err = errno;
+		if(++tries >= 50){
+			char cwd[160];
+			if(getcwd(cwd, sizeof(cwd)) == nil) strcpy(cwd, "?");
+			debug("TXD %s couldn't be opened (error %d, current folder %s), left out\n", filename, err, cwd);
+			return false;
+		}
+		sceKernelDelayThread(20000);
+	}
+	if(tries)
+		debug("TXD %s opened after %d tries\n", filename, tries + 1);
+#else
 	do
 		stream = RwStreamOpen(rwSTREAMFILENAME, rwSTREAMREAD, filename);
 	while(stream == nil);
+#endif
 	ret = LoadTxd(slot, stream);
 	RwStreamClose(stream, nil);
 	return ret;

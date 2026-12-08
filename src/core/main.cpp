@@ -78,6 +78,7 @@
 #include "GitSHA1.h"
 #ifdef PSP
 #include "../skel/psp/psptune.h"
+#include <pspthreadman.h>
 #endif
 #ifdef PSP
 uint32 pspAudioGameUs;	// DMAudio.Service on the game thread (PROF audio)
@@ -591,19 +592,40 @@ LoadSplash(const char *name)
 	// if texture is found, splash was already set up below
 
 	if(tex == nil){
+#ifdef PSP
+		// by its full path: the PSP has one current folder for every thread,
+		// and the script loads newspapers (news.txd) in the middle of a
+		// cutscene, while other loading goes on
+		uint32 t0 = sceKernelGetSystemTimeLow();
+		snprintf(filename, sizeof(filename), "%sTXD\\%s.txd", CFileMgr::GetRootDirName(), name);
+#else
 		CFileMgr::SetDir("TXD\\");
 		sprintf(filename, "%s.txd", name);
+#endif
 		if(splash.m_pTexture)
 			splash.Delete();
 		if(txd)
 			CTxdStore::RemoveTxd(splashTxdId);
+#ifdef PSP
+		bool loaded = CTxdStore::LoadTxd(splashTxdId, filename);
+#else
 		CTxdStore::LoadTxd(splashTxdId, filename);
+#endif
 		CTxdStore::AddRef(splashTxdId);
+#ifdef PSP
+		if(loaded)	// (no picture rather than a search for one)
+#endif
+		{
 		CTxdStore::PushCurrentTxd();
 		CTxdStore::SetCurrentTxd(splashTxdId);
 		splash.SetTexture(name);
 		CTxdStore::PopCurrentTxd();
+		}
+#ifdef PSP
+		debug("splash %s: %s in %u ms\n", name, loaded ? "loaded" : "NOT loaded", (sceKernelGetSystemTimeLow() - t0) / 1000);
+#else
 		CFileMgr::SetDir("");
+#endif
 	}
 
 	return &splash;
