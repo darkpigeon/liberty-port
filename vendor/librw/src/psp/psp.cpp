@@ -450,6 +450,12 @@ allocateLevels(Raster *raster, PspRaster *natras, int32 width, int32 height, int
 	if(psm == PSM_T4 || psm == PSM_T8){
 		int32 n = psm == PSM_T4 ? 16 : 256;
 		natras->palette = (uint32*)alignedAlloc(n*4);
+		if(natras->palette == nil){
+			alignedFree(natras->data);
+			natras->data = nil;
+			natras->ownsData = 0;
+			return 0;
+		}
 		memset(natras->palette, 0, n*4);
 	}
 	raster->stride = natras->levelBufWidth[0]*psmBitsPerPixel(psm)/8;
@@ -1171,6 +1177,12 @@ readNativeT4AsT8(Stream *stream, Texture *tex, uint32 format, int32 width, int32
 	int32 hh = (ph + 7) & ~7;
 	uint8 *src = (uint8*)rwMalloc(size, MEMDUR_FUNCTION | ID_DRIVER);
 	uint8 *lin = (uint8*)rwMalloc(size, MEMDUR_FUNCTION | ID_DRIVER);
+	if(src == nil || lin == nil){
+		if(src) rwFree(src);
+		if(lin) rwFree(lin);
+		tex->destroy();
+		return nil;
+	}
 	stream->read8(src, size);
 	uint32 stride4 = bw4/2;
 	if(info[2])
@@ -1200,6 +1212,12 @@ readNativeT4AsT8(Stream *stream, Texture *tex, uint32 format, int32 width, int32
 	writebackRange(natras->palette, 256*4);
 	uint32 stride8 = natras->levelBufWidth[0];
 	uint8 *lin8 = (uint8*)rwMalloc(stride8*hh, MEMDUR_FUNCTION | ID_DRIVER);
+	if(lin8 == nil){
+		rwFree(src); rwFree(lin);
+		raster->destroy();
+		tex->destroy();
+		return nil;
+	}
 	memset(lin8, 0, stride8*hh);
 	for(int32 y = 0; y < ph; y++)
 		for(int32 x = 0; x < pw; x++)

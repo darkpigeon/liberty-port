@@ -358,42 +358,44 @@ CFont::Initialise(void)
 void
 CFont::LoadButtons(const char* txdPath)
 {
-	if (int file = CFileMgr::OpenFile(txdPath)) {
-		CFileMgr::CloseFile(file);
-		if (ButtonsSlot == -1)
-			ButtonsSlot = CTxdStore::AddTxdSlot("buttons");
-		else {
-			for (int i = 0; i < MAX_BUTTON_ICONS; i++)
-				ButtonSprite[i].Delete();
-			CTxdStore::RemoveTxd(ButtonsSlot);
+	if (txdPath != nil) {
+		if (int file = CFileMgr::OpenFile(txdPath)) {
+			CFileMgr::CloseFile(file);
+			if (ButtonsSlot == -1)
+				ButtonsSlot = CTxdStore::AddTxdSlot("buttons");
+			else {
+				for (int i = 0; i < MAX_BUTTON_ICONS; i++)
+					ButtonSprite[i].Delete();
+				CTxdStore::RemoveTxd(ButtonsSlot);
+			}
+			if (CTxdStore::LoadTxd(ButtonsSlot, txdPath)) {
+				CTxdStore::AddRef(ButtonsSlot);
+				CTxdStore::PushCurrentTxd();
+				CTxdStore::SetCurrentTxd(ButtonsSlot);
+				ButtonSprite[BUTTON_UP].SetTexture("up");
+				ButtonSprite[BUTTON_DOWN].SetTexture("down");
+				ButtonSprite[BUTTON_LEFT].SetTexture("left");
+				ButtonSprite[BUTTON_RIGHT].SetTexture("right");
+				ButtonSprite[BUTTON_CROSS].SetTexture("cross");
+				ButtonSprite[BUTTON_CIRCLE].SetTexture("circle");
+				ButtonSprite[BUTTON_SQUARE].SetTexture("square");
+				ButtonSprite[BUTTON_TRIANGLE].SetTexture("triangle");
+				ButtonSprite[BUTTON_L1].SetTexture("l1");
+				ButtonSprite[BUTTON_L2].SetTexture("l2");
+				ButtonSprite[BUTTON_L3].SetTexture("l3");
+				ButtonSprite[BUTTON_R1].SetTexture("r1");
+				ButtonSprite[BUTTON_R2].SetTexture("r2");
+				ButtonSprite[BUTTON_R3].SetTexture("r3");
+				CTxdStore::PopCurrentTxd();
+				return;
+			}
 		}
-		CTxdStore::LoadTxd(ButtonsSlot, txdPath);
-		CTxdStore::AddRef(ButtonsSlot);
-		CTxdStore::PushCurrentTxd();
-		CTxdStore::SetCurrentTxd(ButtonsSlot);
-		ButtonSprite[BUTTON_UP].SetTexture("up");
-		ButtonSprite[BUTTON_DOWN].SetTexture("down");
-		ButtonSprite[BUTTON_LEFT].SetTexture("left");
-		ButtonSprite[BUTTON_RIGHT].SetTexture("right");
-		ButtonSprite[BUTTON_CROSS].SetTexture("cross");
-		ButtonSprite[BUTTON_CIRCLE].SetTexture("circle");
-		ButtonSprite[BUTTON_SQUARE].SetTexture("square");
-		ButtonSprite[BUTTON_TRIANGLE].SetTexture("triangle");
-		ButtonSprite[BUTTON_L1].SetTexture("l1");
-		ButtonSprite[BUTTON_L2].SetTexture("l2");
-		ButtonSprite[BUTTON_L3].SetTexture("l3");
-		ButtonSprite[BUTTON_R1].SetTexture("r1");
-		ButtonSprite[BUTTON_R2].SetTexture("r2");
-		ButtonSprite[BUTTON_R3].SetTexture("r3");
-		CTxdStore::PopCurrentTxd();
 	}
-	else {
-		if (ButtonsSlot != -1) {
-			for (int i = 0; i < MAX_BUTTON_ICONS; i++)
-				ButtonSprite[i].Delete();
-			CTxdStore::RemoveTxdSlot(ButtonsSlot);
-			ButtonsSlot = -1;
-		}
+	if (ButtonsSlot != -1) {
+		for (int i = 0; i < MAX_BUTTON_ICONS; i++)
+			ButtonSprite[i].Delete();
+		CTxdStore::RemoveTxdSlot(ButtonsSlot);
+		ButtonsSlot = -1;
 	}
 }
 #endif // BUTTON_ICONS
@@ -489,7 +491,7 @@ CFont::DrawButton(float x, float y)
 	if (x <= 0.0f || x > SCREEN_WIDTH || y <= 0.0f || y > SCREEN_HEIGHT)
 		return;
 
-	if (PS2Symbol != BUTTON_NONE) {
+	if (PS2Symbol != BUTTON_NONE && ButtonSprite[PS2Symbol].m_pTexture != nil) {
 		CRect rect;
 		rect.left = x;
 		rect.top = Details.scaleY + Details.scaleY + y;
