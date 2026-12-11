@@ -1912,6 +1912,15 @@ CWorld::Process(void)
 				if(isPed){
 					pspPedProf.peds++;
 					pspPedProf.pedCtrlUs += dc;
+					// whose peds (PROF peds by owner)
+					CPed *ped = (CPed*)movingEnt;
+					int by = ped->CharCreatedBy == MISSION_CHAR ? 1 : 0;
+					pspPedProf.pedBy[by]++;
+					pspPedProf.pedByUs[by] += dc;
+					if(ped->m_nPedType == PEDTYPE_COP){
+						pspPedProf.pedCops++;
+						pspPedProf.pedCopsUs += dc;
+					}
 					if(dc > pspPedProf.pedCtrlMaxUs){
 						pspPedProf.pedCtrlMaxUs = dc;
 						pspPedProf.pedCtrlMaxState = pedState;

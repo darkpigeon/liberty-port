@@ -2834,6 +2834,9 @@ psCameraShowRaster(RwCamera *camera)
 				PCALLS(p.losCalls), PMS(p.losUs), PCALLS(p.clearCalls), PMS(p.clearUs),
 				PCALLS(p.fireCalls), PMS(p.fireUs), PMS(p.bulletsUs),
 				PCALLS(p.scanCalls), PMS(p.scanUs));
+			// the peds in it: whose, police, and what their control costs
+			debug("PROF peds by owner a frame: random %u.%u (%u.%u ms), mission %u.%u (%u.%u ms) | police on foot %u.%u (%u.%u ms)\n",
+				PCALLS(p.pedBy[0]), PMS(p.pedByUs[0]), PCALLS(p.pedBy[1]), PMS(p.pedByUs[1]), PCALLS(p.pedCops), PMS(p.pedCopsUs));
 			// the vehicles in it: who made them and what their control costs
 			debug("PROF vehicles a frame: player's %u.%u (%u.%u ms), traffic %u.%u (%u.%u ms), mission %u.%u (%u.%u ms), parked %u.%u (%u.%u ms), "
 				"other %u.%u (%u.%u ms) | standing still, no driver %u.%u (%u.%u ms) | wrecked %u.%u, police %u.%u\n",

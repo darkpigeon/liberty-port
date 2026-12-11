@@ -163,6 +163,10 @@ struct PspPedProf {
 	unsigned int vehBy[5], vehByUs[5];
 	unsigned int vehStill, vehStillUs;	// of all of them: standing still (not driven, no speed)
 	unsigned int vehWrecked, vehPolice;	// wrecked ones; police cars, any maker
+	// the peds by who owns them: 0 random (CharCreatedBy RANDOM_CHAR: street
+	// people, gangs, wanted-level police...), 1 the mission's (MISSION_CHAR)
+	unsigned int pedBy[2], pedByUs[2];
+	unsigned int pedCops, pedCopsUs;	// police on foot, any owner
 };
 extern PspPedProf pspPedProf;
 // times a function: one more call and its time added
