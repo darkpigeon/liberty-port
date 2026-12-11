@@ -1920,6 +1920,20 @@ CWorld::Process(void)
 				}else if(movingEnt->IsVehicle()){
 					pspPedProf.vehicles++;
 					pspPedProf.vehCtrlUs += dc;
+					// which vehicles: who made them, still or not (PROF vehicles)
+					CVehicle *veh = (CVehicle*)movingEnt;
+					int by = veh == FindPlayerVehicle() ? 0 :
+						veh->VehicleCreatedBy == RANDOM_VEHICLE ? 1 :
+						veh->VehicleCreatedBy == MISSION_VEHICLE ? 2 :
+						veh->VehicleCreatedBy == PARKED_VEHICLE ? 3 : 4;
+					pspPedProf.vehBy[by]++;
+					pspPedProf.vehByUs[by] += dc;
+					if(veh->GetMoveSpeed().MagnitudeSqr() < sq(0.005f) && veh->pDriver == nil){
+						pspPedProf.vehStill++;
+						pspPedProf.vehStillUs += dc;
+					}
+					if(veh->GetStatus() == STATUS_WRECKED) pspPedProf.vehWrecked++;
+					if(veh->IsLawEnforcementVehicle()) pspPedProf.vehPolice++;
 				}else{
 					pspPedProf.others++;
 					pspPedProf.otherCtrlUs += dc;

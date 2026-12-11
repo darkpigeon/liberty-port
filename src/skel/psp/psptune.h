@@ -158,6 +158,11 @@ struct PspPedProf {
 	unsigned int scanCalls, scanUs;	// CPed::ScanForThreats
 	unsigned int bulletsUs;	// CBulletInfo::Update (bullets in flight)
 	unsigned int fighting;	// peds in an attack or fight state (sum over the frames)
+	// the moving vehicles by who made them: 0 the player's, 1 random traffic,
+	// 2 the mission's, 3 parked (car generators), 4 permanent or other
+	unsigned int vehBy[5], vehByUs[5];
+	unsigned int vehStill, vehStillUs;	// of all of them: standing still (not driven, no speed)
+	unsigned int vehWrecked, vehPolice;	// wrecked ones; police cars, any maker
 };
 extern PspPedProf pspPedProf;
 // times a function: one more call and its time added

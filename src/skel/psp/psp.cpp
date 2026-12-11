@@ -2834,6 +2834,12 @@ psCameraShowRaster(RwCamera *camera)
 				PCALLS(p.losCalls), PMS(p.losUs), PCALLS(p.clearCalls), PMS(p.clearUs),
 				PCALLS(p.fireCalls), PMS(p.fireUs), PMS(p.bulletsUs),
 				PCALLS(p.scanCalls), PMS(p.scanUs));
+			// the vehicles in it: who made them and what their control costs
+			debug("PROF vehicles a frame: player's %u.%u (%u.%u ms), traffic %u.%u (%u.%u ms), mission %u.%u (%u.%u ms), parked %u.%u (%u.%u ms), "
+				"other %u.%u (%u.%u ms) | standing still, no driver %u.%u (%u.%u ms) | wrecked %u.%u, police %u.%u\n",
+				PCALLS(p.vehBy[0]), PMS(p.vehByUs[0]), PCALLS(p.vehBy[1]), PMS(p.vehByUs[1]), PCALLS(p.vehBy[2]), PMS(p.vehByUs[2]),
+				PCALLS(p.vehBy[3]), PMS(p.vehByUs[3]), PCALLS(p.vehBy[4]), PMS(p.vehByUs[4]),
+				PCALLS(p.vehStill), PMS(p.vehStillUs), PCALLS(p.vehWrecked), PCALLS(p.vehPolice));
 #undef PMS
 #undef PCALLS
 			memset(&pspPedProf, 0, sizeof(pspPedProf));
