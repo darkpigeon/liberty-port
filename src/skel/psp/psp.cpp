@@ -383,7 +383,7 @@ int pspDeadBodyLimit = 12;	// dead_body_limit: most dead characters lying around
 static bool gotDeadBodyLimit;
 int pspMergeLogicSteps = 1;	// merge_logic_steps: one game step for two when behind (main.cpp Idle)
 static bool gotMergeLogicSteps;
-int pspFarCharacterAnim = 3;	// far_character_anim: skeletons beyond 20 m every this many steps (World.cpp)
+int pspFarCharacterAnim = 3;	// far_character_anim: skeletons beyond 8 m every this many steps (World.cpp)
 static bool gotFarCharacterAnim;
 static int pspVectorUnit = 1;
 int pspAudioLog;	// testing aid: autostart.txt "audiolog"
@@ -572,7 +572,7 @@ static const char *tuneHelp =
 	"#   step of twice the time instead of running its logic twice (half the CPU for\n"
 	"#   the game, as the PC game did when slow: physics and AI a little coarser).\n"
 	"#   0 = two full steps (the logic costs double in big fights) (default 1)\n"
-	"# far_character_anim: characters more than 20 m from the camera (low detail) get\n"
+	"# far_character_anim: characters more than 8 m from the camera get\n"
 	"#   their skeleton animated every this many game steps, with the time of the\n"
 	"#   steps between, so they move as fast as before (1-4, default 3; 1 = every step)\n"
 	"# dead_body_limit: at most this many dead characters lying around outside (12):\n"
@@ -2881,7 +2881,8 @@ psCameraShowRaster(RwCamera *camera)
 						PCALLS(pspLosSites[best].calls), PMS(pspLosSites[best].us));
 					pspLosSites[best].calls = 0;
 				}
-				debug("%s | logic steps merged %u\n", lb, pspMergedSteps);
+				debug("%s | logic steps merged %u | \"can I hit the car\" tests %u.%u, put off %u.%u a frame\n", lb, pspMergedSteps,
+					PCALLS(pspPedProf.carLooks), PCALLS(pspPedProf.carLooksWaited));
 				memset(pspLosSites, 0, sizeof(pspLosSites));
 				pspMergedSteps = 0;
 			}

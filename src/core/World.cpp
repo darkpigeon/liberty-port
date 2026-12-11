@@ -1878,8 +1878,7 @@ CWorld::RemoveStaticObjects()
 }
 
 #ifdef PSP
-// far_character_anim: a character more than 20 m from the camera (drawn with
-// its low detail parts) gets its skeleton animated every pspFarCharacterAnim
+// far_character_anim: a character more than 8 m from the camera gets its skeleton animated every pspFarCharacterAnim
 // steps, with the time of the steps in between, so its animations keep their
 // speed; the walk is spread over the steps (CWorld::Process). The player and
 // the near ones every step. Per pool place: who it was, the time kept, the turn.
@@ -1898,7 +1897,7 @@ PspFarPedAnim(CPed *ped, float &dt)
 		s.turn = i % 3;	// (spread over the steps)
 	}
 	bool far = every > 1 && !ped->IsPlayer() &&
-		(ped->GetPosition() - TheCamera.GetPosition()).MagnitudeSqr() > sq(20.0f);
+		(ped->GetPosition() - TheCamera.GetPosition()).MagnitudeSqr() > sq(8.0f);
 	if(!far){
 		// near (or it came near): now, with whatever time it kept
 		dt += s.kept;

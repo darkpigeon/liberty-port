@@ -24,6 +24,9 @@
 #include "CarAI.h"
 #include "Zones.h"
 #include "Cranes.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#endif
 
 CVector vecPedCarDoorAnimOffset;
 CVector vecPedCarDoorLoAnimOffset;
@@ -1012,6 +1015,20 @@ CPed::ProcessObjective(void)
 						if (m_pedInObjective->m_nPedState != PED_ARRESTED) {
 							if (m_attackTimer < CTimer::GetTimeInMilliseconds() && wepInfo->m_eWeaponFire != WEAPON_FIRE_MELEE
 								&& distWithTargetSc < wepRange && distWithTargetSc > 3.0f) {
+#ifdef PSP
+								// One "can I hit the car?" test a game step (each one about 2 ms in
+								// the Chaperone raid, as the line meets cars, people and objects):
+								// when another ped made it this step, this one asks next step
+								static uint32 pspCarLookStep = ~0u;
+								if (pspCarLookStep == CTimer::GetFrameCounter()) {
+									pspPedProf.carLooksWaited++;
+								} else
+#endif
+								{
+#ifdef PSP
+								pspCarLookStep = CTimer::GetFrameCounter();
+								pspPedProf.carLooks++;
+#endif
 
 								// I hope so
 								CVector ourHead = GetMatrix() * CVector(0.5f, 0.0f, 0.6f);
@@ -1051,6 +1068,7 @@ CPed::ProcessObjective(void)
 									} else {
 										SetAttackTimer(CGeneral::GetRandomNumberInRange(2000, 5000));
 									}
+								}
 								}
 							} else if (m_nPedState != PED_ATTACK && !bKindaStayInSamePlace && !killPlayerInNoPoliceZone) {
 								if (vehOfTarget) {

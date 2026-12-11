@@ -172,6 +172,7 @@ struct PspPedProf {
 	unsigned int pedBy[2], pedByUs[2];
 	unsigned int pedCops, pedCopsUs;	// police on foot, any owner
 	unsigned int animNear, animFar, animFarSkipped;	// ped skeletons: near, far and animated, far and left for now
+	unsigned int carLooks, carLooksWaited;	// "can I hit the car" tests (PedAI.cpp): made, put off to a later step
 };
 extern PspPedProf pspPedProf;
 // the code that asks for line of sight tests (World.cpp)
