@@ -32,7 +32,10 @@ enum Config {
 	TWODFXSIZE = 2000,	// 1210 on PS2
 
 #if defined PSP_LITE
-	MAXVEHICLESLOADED = 8,
+	// (the streamer wants 10 car models, and the train and the planes take
+	// places too: with 8 the list was full while the count said there was
+	// room, AddToLoadedVehiclesList's assert. A place is only an int.)
+	MAXVEHICLESLOADED = 14,
 #elif defined PSP
 	// the streamer keeps about 8-10 car models (desiredNumVehiclesLoaded),
 	// the rest of the slots are for mission and ped cars that can't go

@@ -318,6 +318,8 @@ CStreaming::Init2(void)
 	// what the PSP has left after the fixed game data and the sound cache
 	ms_memoryAvailable = pspStreamingBudget();
 	desiredNumVehiclesLoaded = 10;	// (a little variety in the traffic)
+	if(desiredNumVehiclesLoaded > MAXVEHICLESLOADED - 4)	// (the train, the planes and a mission's cars take places too)
+		desiredNumVehiclesLoaded = MAXVEHICLESLOADED - 4;
 #else
 	extern size_t _dwMemAvailPhys;
 	ms_memoryAvailable = (_dwMemAvailPhys - 10*MB)/2;

@@ -1016,7 +1016,16 @@ CPed::ProcessObjective(void)
 								// I hope so
 								CVector ourHead = GetMatrix() * CVector(0.5f, 0.0f, 0.6f);
 								CVector maxShotPos = vehOfTarget->GetPosition() - ourHead;
+#ifdef PSP
+								// Only "is the car the first thing on the line?" is asked: the
+								// line ends just past the car, not at the weapon's range (a long
+								// line through every ped, car and object: 1.5 ms a test in the
+								// Chaperone raid, the most of all line of sight time)
+								float shotLen = Min(wepInfo->m_fRange, maxShotPos.Magnitude() + vehOfTarget->GetBoundRadius() + 1.0f);
+								maxShotPos *= shotLen / maxShotPos.Magnitude();
+#else
 								maxShotPos *= wepInfo->m_fRange / maxShotPos.Magnitude();
+#endif
 								maxShotPos += ourHead;
 
 								CColPoint foundCol;
@@ -1025,6 +1034,13 @@ CPed::ProcessObjective(void)
 								CWorld::bIncludeDeadPeds = true;
 								CWorld::ProcessLineOfSight(ourHead, maxShotPos, foundCol, foundEnt, true, true, true, true, false, true, false);
 								CWorld::bIncludeDeadPeds = false;
+#ifdef PSP
+								// no clear shot: wait a little before the next look, as for a
+								// target on foot (without it every ped aiming at a car looked
+								// again every step until it could shoot)
+								if (foundEnt != vehOfTarget)
+									SetAttackTimer(CGeneral::GetRandomNumberInRange(200, 400));
+#endif
 								if (foundEnt == vehOfTarget) {
 									SetAttack(vehOfTarget);
 									SetWeaponLockOnTarget(vehOfTarget);
