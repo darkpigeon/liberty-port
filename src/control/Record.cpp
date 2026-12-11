@@ -450,6 +450,9 @@ void CRecordDataForChase::StartChaseScene(float startTime)
 	CGame::TidyUpMemory(true, true);
 	CStreaming::ImGonnaUseStreamingMemory();
 	CFileMgr::SetDir("data\\paths");
+#ifdef PSP
+	uint32 chaseT0 = CTimer::GetCurrentTimeInCycles() / CTimer::GetCyclesPerMillisecond();
+#endif
 	for (int i = 0; i < NUM_CHASE_CARS; i++) {
 		if (!pChaseCars[i]) {
 			pBaseMemForCar[i] = nil;
@@ -462,13 +465,40 @@ void CRecordDataForChase::StartChaseScene(float startTime)
 			continue;
 		}
 		pBaseMemForCar[i] = new CCarStateEachFrame[CHASE_SCENE_FRAMES_IN_RECORDING];
+#ifdef PSP
+		{
+			// The file has two records a frame and the game keeps the first
+			// of each. A read and a seek per record (the seek empties the
+			// read buffer) was a trip to the Memory Stick for each of the
+			// 1200 frames of each car: the intro's START_CHASE_SCENE took
+			// 10.5 s. Blocks of 4 KB, every other record kept: the same data.
+			enum { PAIRS = 128 };
+			CCarStateEachFrame block[PAIRS * 2];
+			int j = 0;
+			while (j < CHASE_SCENE_FRAMES_IN_RECORDING) {
+				int n = Min(PAIRS, CHASE_SCENE_FRAMES_IN_RECORDING - j);
+				size_t want = n * 2 * sizeof(CCarStateEachFrame);
+				size_t got = CFileMgr::Read(FId2, (char*)block, want);
+				int recs = got / sizeof(CCarStateEachFrame);
+				for (int k = 0; k * 2 < recs && j < CHASE_SCENE_FRAMES_IN_RECORDING; k++)
+					pBaseMemForCar[i][j++] = block[k * 2];
+				if (got < want)
+					break;	// (the end of the file: the rest as before, not read)
+			}
+		}
+#else
 		for (int j = 0; j < CHASE_SCENE_FRAMES_IN_RECORDING; j++) {
 			CFileMgr::Read(FId2, (char*)&pBaseMemForCar[i][j], sizeof(CCarStateEachFrame));
 			CFileMgr::Seek(FId2, sizeof(CCarStateEachFrame), 1);
 		}
+#endif
 		CFileMgr::CloseFile(FId2);
 	}
 	CFileMgr::SetDir("");
+#ifdef PSP
+	debug("chase scene: the cars' recordings read in %u ms\n",
+		(unsigned)(CTimer::GetCurrentTimeInCycles() / CTimer::GetCyclesPerMillisecond() - chaseT0));
+#endif
 	CStreaming::IHaveUsedStreamingMemory();
 	TimeMultiplier = 0.0f;
 }
