@@ -1183,7 +1183,15 @@ CPed::ProcessObjective(void)
 							target = m_pedInObjective->GetPosition();
 
 						target -= ourHead;
+#ifdef PSP
+						// Only "is the target the first thing on the line?" is asked: the
+						// line ends just past the target, not at the weapon's range (a
+						// line through every ped, car and object up to 2 ms a test in the
+						// Chaperone raid, the most of all line of sight time)
+						target *= Min(wepInfo->m_fRange, target.Magnitude() + 1.0f) / target.Magnitude();
+#else
 						target *= wepInfo->m_fRange / target.Magnitude();
+#endif
 						target += ourHead;
 
 						CColPoint foundCol;
