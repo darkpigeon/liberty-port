@@ -4047,3 +4047,22 @@ pspProfSlow(int n, unsigned int us)
 	pspLog(b);
 	pspLogFlush();
 }
+
+// WANTED lines: why a police car or cop gave the player a wanted level, and
+// how far from the player's car it was (a "hit" from a distance: a real
+// contact, or a cop diving out of the car's way, which the game counts as
+// reckless driving and speeding), with the step it happened in
+void
+pspLogWanted(const char *why, CEntity *from, float impulse)
+{
+	CVehicle *pv = FindPlayerVehicle();
+	CVector pp = pv ? pv->GetPosition() : FindPlayerCoors();
+	float dist = from ? (from->GetPosition() - pp).Magnitude() : -1.0f;
+	float speed = pv ? pv->GetMoveSpeed().Magnitude() * 50.0f * 3.6f : 0.0f;	// (km/h)
+	char b[240];
+	snprintf(b, sizeof(b), "WANTED: %s, %d.%d m from the player's %s, player at %d km/h, impulse %d, time step %d.%02d%s, wanted level %d\n",
+		why, (int)dist, (int)(dist*10)%10 < 0 ? 0 : (int)(dist*10)%10, pv ? "car" : "position", (int)speed, (int)impulse,
+		(int)CTimer::GetTimeStep(), (int)(CTimer::GetTimeStep()*100)%100, CTimer::GetTimeStep() > 2.0f ? " (a merged step)" : "",
+		FindPlayerPed() ? FindPlayerPed()->m_pWanted->GetWantedLevel() : -1);
+	pspLog(b);
+}

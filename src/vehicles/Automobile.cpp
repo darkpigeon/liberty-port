@@ -3294,8 +3294,13 @@ CAutomobile::VehicleDamage(float impulse, uint16 damagedPiece)
 		   FindPlayerVehicle() && FindPlayerVehicle() == m_pDamageEntity &&
 		   GetStatus() != STATUS_ABANDONED &&
 		   FindPlayerVehicle()->m_vecMoveSpeed.Magnitude() >= m_vecMoveSpeed.Magnitude() &&
-		   FindPlayerVehicle()->m_vecMoveSpeed.Magnitude() > 0.1f)
+		   FindPlayerVehicle()->m_vecMoveSpeed.Magnitude() > 0.1f){
+#ifdef PSP
+			extern void pspLogWanted(const char *why, CEntity *from, float impulse);
+			pspLogWanted("the player's car hit a police car", this, impulse);
+#endif
 			FindPlayerPed()->SetWantedLevelNoDrop(1);
+		}
 
 		if(GetStatus() == STATUS_PLAYER && impulse > 50.0f){
 			uint8 freq = Min(0.4f*impulse*2000.0f/m_fMass + 100.0f, 250.0f);

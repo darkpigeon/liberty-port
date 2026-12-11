@@ -6314,6 +6314,10 @@ CPed::SetEvasiveDive(CPhysical *reason, uint8 onlyRandomJump)
 
 	if (reason->IsVehicle() && m_nPedType == PEDTYPE_COP) {
 		if (veh->pDriver && veh->pDriver->IsPlayer()) {
+#ifdef PSP
+			extern void pspLogWanted(const char *why, CEntity *from, float impulse);
+			pspLogWanted("a cop on foot dived out of the player's car's way (reckless driving, speeding)", this, 0.0f);
+#endif
 			CWanted *wanted = FindPlayerPed()->m_pWanted;
 			wanted->RegisterCrime_Immediately(CRIME_RECKLESS_DRIVING, GetPosition(), (uintptr)this, false);
 			wanted->RegisterCrime_Immediately(CRIME_SPEEDING, GetPosition(), (uintptr)this, false);

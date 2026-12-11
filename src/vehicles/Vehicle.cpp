@@ -1,4 +1,7 @@
 #include "common.h"
+#ifdef PSP
+#include "Wanted.h"
+#endif
 #include "main.h"
 
 #include "General.h"
@@ -720,7 +723,14 @@ CVehicle::InflictDamage(CEntity* damagedBy, eWeaponType weaponType, float damage
 #else
 	if (GetModelIndex() == MI_POLICE && damagedBy == FindPlayerPed())
 #endif
+	{
+#ifdef PSP
+		extern void pspLogWanted(const char *why, CEntity *from, float impulse);
+		if (FindPlayerPed()->m_pWanted->GetWantedLevel() == 0)	// (once, not every bullet)
+			pspLogWanted("the player damaged a police car (shot, weapon or crash)", this, damage);
+#endif
 		FindPlayerPed()->SetWantedLevelNoDrop(1);
+	}
 }
 
 void
