@@ -329,6 +329,9 @@ defaultReadCB(const char *name, const char *mask)
 		return nil;
 }
 
+// textures asked for that weren't in the current dictionary (the PSP's log)
+uint32 textureMisses;
+
 Texture*
 Texture::read(const char *name, const char *mask)
 {
@@ -340,6 +343,7 @@ Texture::read(const char *name, const char *mask)
 		tex->addRef();
 		return tex;
 	}
+	textureMisses++;
 	if(TEXTUREGLOBAL(loadTextures)){
 		tex = Texture::readCB(name, mask);
 		if(tex == nil)

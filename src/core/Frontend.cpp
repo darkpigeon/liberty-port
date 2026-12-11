@@ -36,6 +36,8 @@
 #include "frontendoption.h"
 #ifdef PSP
 #include "../skel/psp/psptune.h"
+namespace rw { extern uint32 textureMisses; }
+unsigned int pspMainRunUs(void);
 #endif
 
 // Game has colors inlined in code.
@@ -3621,6 +3623,21 @@ CMenuManager::LoadAllTextures()
 	} else if (m_PrefsRadioStation > CHATTERBOX)
 		m_PrefsRadioStation = CGeneral::GetRandomNumber() % (CHATTERBOX + 1);
 	
+#ifdef PSP
+	// Where opening the pause menu's 1-2.5 s go (log). And a texture that
+	// isn't in its TXD (the map tiles, which only re3's own MENU.TXD has,
+	// controller pictures) is no longer looked for as tga/bmp/png files
+	// (and their masks) on the memory stick: each try is a file open that
+	// fails, a dozen for a map tile, every time the menu opens.
+	unsigned int pspMenuT0 = pspTimeUs(), pspMenuRun0 = pspMainRunUs(), pspMenuT = pspMenuT0;
+	unsigned int pspMenuLaps[7] = { 0 };
+	uint32 pspMenuMisses0 = rw::textureMisses;
+#define MENU_LAP(n) do { unsigned int t_ = pspTimeUs(); pspMenuLaps[n] += t_ - pspMenuT; pspMenuT = t_; } while(0)
+	rw::Texture::setLoadTextures(false);
+	MENU_LAP(0);	// sound, radio
+#else
+#define MENU_LAP(n)
+#endif
 	CFileMgr::SetDir("");
 	//CFileMgr::SetDir("");
 	CTimer::Stop();
@@ -3631,6 +3648,7 @@ CMenuManager::LoadAllTextures()
 	pspMakeRoomForMenu();
 	pspSetMenuLoading(true);
 #endif
+	MENU_LAP(1);	// making room
 	CTxdStore::PushCurrentTxd();
 	int frontendTxdSlot = CTxdStore::FindTxdSlot("frontend");
 
@@ -3648,6 +3666,7 @@ CMenuManager::LoadAllTextures()
 	CTimer::Update();
 #endif
 
+	MENU_LAP(2);	// FRONTEND.TXD
 	if (frontendLoaded) {
 		for (int i = 0; i < ARRAY_SIZE(FrontendFilenames); i++) {
 			m_aFrontEndSprites[i].SetTexture(FrontendFilenames[i][0], FrontendFilenames[i][1]);
@@ -3658,6 +3677,7 @@ CMenuManager::LoadAllTextures()
 #ifdef GAMEPAD_MENU
 	LoadController(m_PrefsControllerType);
 #endif
+	MENU_LAP(3);	// frontend pictures, controller
 
 	int menuTxdSlot = CTxdStore::FindTxdSlot("menu");
 
@@ -3665,7 +3685,9 @@ CMenuManager::LoadAllTextures()
 		menuTxdSlot = CTxdStore::AddTxdSlot("menu");
 
 	printf("LOAD sprite\n");
-	if (CTxdStore::LoadTxd(menuTxdSlot, "MODELS/MENU.TXD")) {
+	bool menuLoaded = CTxdStore::LoadTxd(menuTxdSlot, "MODELS/MENU.TXD");
+	MENU_LAP(4);	// MENU.TXD
+	if (menuLoaded) {
 		CTxdStore::AddRef(menuTxdSlot);
 		CTxdStore::SetCurrentTxd(menuTxdSlot);
 
@@ -3673,6 +3695,7 @@ CMenuManager::LoadAllTextures()
 			m_aMenuSprites[i].SetTexture(MenuFilenames[i][0], MenuFilenames[i][1]);
 			m_aMenuSprites[i].SetAddressing(rwTEXTUREADDRESSBORDER);
 		}
+		MENU_LAP(5);	// menu pictures
 #ifdef MENU_MAP
 		static bool menuOptionAdded = false;
 		for (int i = 0; i < ARRAY_SIZE(MapFilenames); i++) {
@@ -3699,7 +3722,14 @@ CMenuManager::LoadAllTextures()
 #endif
 #ifdef PSP
 	pspSetMenuLoading(false);
+	MENU_LAP(6);	// map tiles, the rest
+	rw::Texture::setLoadTextures(true);
+	debug("pause menu: textures in %u ms (main thread ran %u ms): sound/radio %u, making room %u, FRONTEND.TXD %u, its pictures + controller %u, MENU.TXD %u, its pictures %u, map + rest %u | %u textures not in their TXD\n",
+		(pspTimeUs() - pspMenuT0)/1000, (pspMainRunUs() - pspMenuRun0)/1000,
+		pspMenuLaps[0]/1000, pspMenuLaps[1]/1000, pspMenuLaps[2]/1000, pspMenuLaps[3]/1000,
+		pspMenuLaps[4]/1000, pspMenuLaps[5]/1000, pspMenuLaps[6]/1000, (unsigned)(rw::textureMisses - pspMenuMisses0));
 #endif
+#undef MENU_LAP
 	m_bSpritesLoaded = true;
 	CTxdStore::PopCurrentTxd();
 }
