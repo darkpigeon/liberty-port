@@ -4959,6 +4959,15 @@ CPed::Render(void)
 	}
 
 	CEntity::Render();
+#ifdef PSP
+	// counted for the WHERE line and the "character not drawn" lines
+	if(m_rwObject){
+		pspPedDraws.frame++;
+		int slot = CPools::GetPedPool()->GetJustIndex(this);
+		if(slot >= 0 && slot < NUMPEDS)
+			pspPedDraws.drawnFrame[slot] = CTimer::GetFrameCounter();
+	}
+#endif
 
 #ifdef PED_SKIN
 	if(IsClumpSkinned(GetClump())){

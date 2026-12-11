@@ -1013,6 +1013,7 @@ static void *emergencyReserve;
 static volatile int memFailures;
 int pspMemFailureCount(void) { return memFailures; }
 PspPedDraws pspPedDraws;	// characters drawn (the WHERE line)
+uint32 pspSceneKindUs[4], pspSceneKindN[4];	// PROF scene by kind: buildings, vehicles, characters, objects
 static int batches;	// model batches unloaded for failed allocations this frame
 #ifdef PSP_LITE
 #define RESERVE_SIZE (512*1024)
@@ -2773,9 +2774,23 @@ psCameraShowRaster(RwCamera *camera)
 		MS(" effects", 3); MS(" 2d", 4); MS(" menus/fade", 5); MS(" endframe(GE wait)", 6);
 		debug("%s\n", line);
 		lp = line;
-		MS("PROF scene: roads", 8); MS(" world", 9); MS(" water", 10); MS(" fading/boats", 11);
+		MS("PROF scene: sky/roads", 8); MS(" world", 9); MS(" boats/water", 10); MS(" fading/cars/rain", 11);
 		MS(" | effects: shadows", 12); MS(" coronas", 13); MS(" particles", 14); MS(" other", 15);
 		debug("%s\n", line);
+		{
+			// the scene's drawing by kind of thing (CRenderer::RenderOneNonRoad;
+			// a vehicle with the people sitting in it)
+			static const char *kinds[4] = { "buildings", "vehicles", "characters", "objects" };
+			lp = line;
+			lp += sprintf(lp, "PROF scene by kind a frame:");
+			for(int k = 0; k < 4; k++){
+				uint32 t_ = pspSceneKindUs[k]/6000;
+				lp += sprintf(lp, "%s %s %u.%u (%u.%u ms)", k ? "," : "", kinds[k],
+					pspSceneKindN[k]/60, pspSceneKindN[k]*10/60%10, t_/10, t_%10);
+				pspSceneKindUs[k] = pspSceneKindN[k] = 0;
+			}
+			debug("%s\n", line);
+		}
 		int nMoving = 0;
 		for(CPtrNode *node = CWorld::GetMovingEntityList().first; node; node = node->next)
 			nMoving++;

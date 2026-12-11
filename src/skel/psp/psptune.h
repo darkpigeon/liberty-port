@@ -106,6 +106,7 @@ struct PspPedDraws {
 	uint32 skelUs;
 };
 extern PspPedDraws pspPedDraws;
+extern uint32 pspSceneKindUs[4], pspSceneKindN[4];	// PROF scene by kind (Renderer.cpp)
 int pspStreamingBudget(void);	// bytes for streamed models
 void pspMemMark(const char *what);	// logs heap use
 void pspTxdToVram(int slot, const char *what);	// a loaded TXD's textures into the free VRAM (psp.cpp)

@@ -231,6 +231,12 @@ CRenderer::RenderOneNonRoad(CEntity *e)
 #endif
 
 	PUSH_RENDERGROUP(CModelInfo::GetModelInfo(e->GetModelIndex())->GetModelName());
+#ifdef PSP
+	// PROF scene by kind: time drawing each kind of thing (a vehicle with
+	// the people sitting in it)
+	int pspKind = e->IsBuilding() ? 0 : e->IsVehicle() ? 1 : e->IsPed() ? 2 : 3;
+	uint32 pspKindT0 = pspTimeUs();
+#endif
 
 	resetLights = e->SetupLighting();
 
@@ -265,6 +271,10 @@ CRenderer::RenderOneNonRoad(CEntity *e)
 	}
 
 	e->RemoveLighting(resetLights);
+#ifdef PSP
+	pspSceneKindUs[pspKind] += pspTimeUs() - pspKindT0;
+	pspSceneKindN[pspKind]++;
+#endif
 
 	POP_RENDERGROUP();
 }

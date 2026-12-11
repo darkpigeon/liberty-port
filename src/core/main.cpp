@@ -1429,20 +1429,32 @@ RenderScene(void)
 	}
 #endif
 	PUSH_RENDERGROUP("RenderScene");
+#ifdef PSP
+	unsigned int pspT_ = pspTimeUs();	// PROF scene laps
+#else
+#define PSPPROF_LAP(n)
+#endif
 	CClouds::Render();
 	DoRWRenderHorizon();
 	CRenderer::RenderRoads();
 	CCoronas::RenderReflections();
 	RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void*)TRUE);
+	PSPPROF_LAP(8);
 	CRenderer::RenderEverythingBarRoads();
+	PSPPROF_LAP(9);
 	CRenderer::RenderBoats();
 	DefinedState();
 	CWaterLevel::RenderWater();
+	PSPPROF_LAP(10);
 	CRenderer::RenderFadingInEntities();
 #ifndef SQUEEZE_PERFORMANCE
 	CRenderer::RenderVehiclesButNotBoats();
 #endif
 	CWeather::RenderRainStreaks();
+	PSPPROF_LAP(11);
+#ifndef PSP
+#undef PSPPROF_LAP
+#endif
 	POP_RENDERGROUP();
 }
 
