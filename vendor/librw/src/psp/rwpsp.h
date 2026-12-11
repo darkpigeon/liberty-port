@@ -316,7 +316,7 @@ extern uint32 compactStats[3];	// models with 16 bit positions, with 16 bit UVs,
 void invalidateLightingCache(void);
 void forgetGeState(void);	// GE state was set behind the device's caches
 extern float32 envMapFadeStart, envMapFadeEnd;	// the cars' shine fades out between (metres)
-extern uint32 envStats[3];	// models with a shine drawn, meshes, models too far (log)
+extern uint32 envStats[4];	// models with a shine drawn, meshes, models too far, microseconds drawing it (log)
 void drawArray(int32 prim, int32 vtype, int32 count, const void *indices, const void *vertices);
 Image *grabFrameBuffer(void);
 // the previous frame (kept in VRAM) blended over this one with alpha,

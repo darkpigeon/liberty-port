@@ -1014,6 +1014,7 @@ static void *emergencyReserve;
 static volatile int memFailures;
 int pspMemFailureCount(void) { return memFailures; }
 PspPedDraws pspPedDraws;	// characters drawn (the WHERE line)
+PspVehDraw pspVehDraw;	// PROF vehicles drawn (Renderer.cpp)
 uint32 pspSceneKindUs[4], pspSceneKindN[4];	// PROF scene by kind: buildings, vehicles, characters, objects
 static int batches;	// model batches unloaded for failed allocations this frame
 #ifdef PSP_LITE
@@ -2898,6 +2899,18 @@ psCameraShowRaster(RwCamera *camera)
 				PCALLS(p.vehBy[0]), PMS(p.vehByUs[0]), PCALLS(p.vehBy[1]), PMS(p.vehByUs[1]), PCALLS(p.vehBy[2]), PMS(p.vehByUs[2]),
 				PCALLS(p.vehBy[3]), PMS(p.vehByUs[3]), PCALLS(p.vehBy[4]), PMS(p.vehByUs[4]),
 				PCALLS(p.vehStill), PMS(p.vehStillUs), PCALLS(p.vehWrecked), PCALLS(p.vehPolice));
+			{
+				// drawing the vehicles: the people in them, the body, the
+				// see-through parts; the shine (part of body and see-through);
+				// people sitting in vehicles: skeletons animated (and how many of
+				// them were beyond 25 m, where the game doesn't draw them)
+				PspVehDraw &v = pspVehDraw;
+				debug("PROF vehicles drawn a frame: %u.%u cars | people in them %u.%u (%u.%u ms), body %u.%u ms, see-through parts %u.%u ms"
+					" | of those, shine %u.%u ms | people sitting in vehicles: skeletons animated %u.%u a frame (%u.%u ms), %u.%u of them beyond 25 m (not drawn)\n",
+					PCALLS(v.cars), PCALLS(v.people), PMS(v.peopleUs), PMS(v.bodyUs), PMS(v.alphaUs), PMS(v.shineUs),
+					PCALLS(p.animInCar), PMS(p.animInCarUs), PCALLS(p.animInCarFar));
+				memset(&pspVehDraw, 0, sizeof(pspVehDraw));
+			}
 #undef PMS
 #undef PCALLS
 			memset(&pspPedProf, 0, sizeof(pspPedProf));

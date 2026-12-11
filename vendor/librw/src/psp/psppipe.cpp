@@ -1694,7 +1694,7 @@ static RawMatrix normal2texcoord = {
 // the distance (envMapFadeStart .. envMapFadeEnd): far away it's a few
 // pixels, and most cars in traffic are.
 float32 envMapFadeStart = 25.0f, envMapFadeEnd = 45.0f;
-uint32 envStats[3];	// models with a shine drawn, meshes, models too far (log)
+uint32 envStats[4];	// models with a shine drawn, meshes, models too far, microseconds drawing it (log)
 
 static void
 renderEnvPasses(Atomic *atomic, InstanceDataHeader *header)
@@ -1825,8 +1825,11 @@ matfxRenderCB(Atomic *atomic, InstanceDataHeader *header)
 			renderMeshBase(atomic, header, inst, flags, lit);
 		bakeStore(header, key, rec);
 	}
-	if(envMapEnabled)
+	if(envMapEnabled){
+		uint32 envT0 = sceKernelGetSystemTimeLow();
 		renderEnvPasses(atomic, header);
+		envStats[3] += sceKernelGetSystemTimeLow() - envT0;
+	}
 	clip.active = false;
 	endCompactUV(header);
 }

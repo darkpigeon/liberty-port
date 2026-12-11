@@ -107,6 +107,11 @@ struct PspPedDraws {
 };
 extern PspPedDraws pspPedDraws;
 extern uint32 pspSceneKindUs[4], pspSceneKindN[4];	// PROF scene by kind (Renderer.cpp)
+// PROF vehicles drawn (CRenderer::RenderOneNonRoad): cars drawn, the people
+// sitting in them drawn; time on the people, the body (its shine included),
+// the see-through parts (windows) and the shine (body and windows)
+struct PspVehDraw { uint32 cars, people, peopleUs, bodyUs, alphaUs, shineUs; };
+extern PspVehDraw pspVehDraw;
 int pspStreamingBudget(void);	// bytes for streamed models
 void pspMemMark(const char *what);	// logs heap use
 void pspTxdToVram(int slot, const char *what);	// a loaded TXD's textures into the free VRAM (psp.cpp)
@@ -172,6 +177,7 @@ struct PspPedProf {
 	unsigned int pedBy[2], pedByUs[2];
 	unsigned int pedCops, pedCopsUs;	// police on foot, any owner
 	unsigned int animNear, animFar, animFarSkipped;	// ped skeletons: near, far and animated, far and left for now
+	unsigned int animInCar, animInCarUs, animInCarFar;	// skeletons of people sitting in a vehicle animated, time; of them beyond 25 m (not drawn)
 	unsigned int carLooks, carLooksWaited;	// "can I hit the car" tests (PedAI.cpp): made, put off to a later step
 };
 extern PspPedProf pspPedProf;

@@ -1971,6 +1971,15 @@ CWorld::Process(void)
 				float stepDt = animDt;
 				if(movingEnt->IsPed() && PspFarPedAnim((CPed*)movingEnt, animDt))
 					continue;	// (its time is kept for its next update)
+				if(movingEnt->IsPed() && ((CPed*)movingEnt)->bInVehicle){
+					// (people sitting in a vehicle: counted and timed for the log)
+					uint32 t0 = pspTimeUs();
+					RpAnimBlendClumpUpdateAnimations(movingEnt->GetClump(), animDt);
+					pspPedProf.animInCarUs += pspTimeUs() - t0;
+					pspPedProf.animInCar++;
+					if((movingEnt->GetPosition() - TheCamera.GetPosition()).MagnitudeSqr() > sq(25.0f))
+						pspPedProf.animInCarFar++;
+				}else
 				RpAnimBlendClumpUpdateAnimations(movingEnt->GetClump(), animDt);
 				if(animDt > stepDt * 1.01f){
 					// the walk the animation gave covers the steps it waited: one

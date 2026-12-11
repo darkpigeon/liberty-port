@@ -26,7 +26,7 @@
 #include "Debug.h"
 #ifdef PSP
 #include "../skel/psp/psptune.h"
-namespace rw { namespace psp { extern int32 worldDepthBias; } }
+namespace rw { namespace psp { extern int32 worldDepthBias; extern uint32 envStats[4]; } }
 int pspVisibleEntities;	// profiling (re3_log.txt)
 unsigned int pspSlowestEntityUs; int pspSlowestEntity;	// this frame (spike log)
 #endif
@@ -246,13 +246,29 @@ CRenderer::RenderOneNonRoad(CEntity *e)
 	// Render Peds in vehicle before vehicle itself
 	if(e->IsVehicle()){
 		veh = (CVehicle*)e;
+#ifdef PSP
+		uint32 pspOccT0 = pspTimeUs();
+		pspVehDraw.cars++;
+		if(veh->pDriver && veh->pDriver->m_nPedState == PED_DRIVING)
+			pspVehDraw.people++;
+		for(i = 0; i < 8; i++)
+			if(veh->pPassengers[i] && veh->pPassengers[i]->m_nPedState == PED_DRIVING)
+				pspVehDraw.people++;
+#endif
 		if(veh->pDriver && veh->pDriver->m_nPedState == PED_DRIVING)
 			veh->pDriver->Render();
 		for(i = 0; i < 8; i++)
 			if(veh->pPassengers[i] && veh->pPassengers[i]->m_nPedState == PED_DRIVING)
 				veh->pPassengers[i]->Render();
+#ifdef PSP
+		pspVehDraw.peopleUs += pspTimeUs() - pspOccT0;
+#endif
 		BACKFACE_CULLING_OFF;
 	}
+#ifdef PSP
+	uint32 pspBodyT0 = pspTimeUs();
+	uint32 pspShine0 = rw::psp::envStats[3];
+#endif
 #ifdef EXTRA_MODEL_FLAGS
 	if(!e->IsBuilding() || CModelInfo::GetModelInfo(e->GetModelIndex())->RenderDoubleSided()){
 		BACKFACE_CULLING_OFF;
@@ -263,11 +279,19 @@ CRenderer::RenderOneNonRoad(CEntity *e)
 	e->Render();
 
 	if(e->IsVehicle()){
+#ifdef PSP
+		uint32 pspAlphaT0 = pspTimeUs();
+		pspVehDraw.bodyUs += pspAlphaT0 - pspBodyT0;
+#endif
 		BACKFACE_CULLING_OFF;
 		e->bImBeingRendered = true;
 		CVisibilityPlugins::RenderAlphaAtomics();
 		e->bImBeingRendered = false;
 		BACKFACE_CULLING_ON;
+#ifdef PSP
+		pspVehDraw.alphaUs += pspTimeUs() - pspAlphaT0;
+		pspVehDraw.shineUs += rw::psp::envStats[3] - pspShine0;
+#endif
 	}
 
 	e->RemoveLighting(resetLights);
