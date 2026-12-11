@@ -23,7 +23,10 @@ extern uint32 bakeEpoch, bakeStats[8];
 uint32 bakeContextKey(int32 lit);
 unsigned int *bakeRecordStart(int32 lit);
 uint32 *bakeRecordEnd(unsigned int *start);
-bool32 bakeReplay(uint32 *b);
+bool32 bakeReplay(uint32 *b, bool32 keepLights = 0);
+void invalidateMaterialCache(void);
+void forgetGeStateKeepLights(void);
+extern uint32 shareLightsKey;	// while the game draws one car: its parts share one light setup (pspdevice.cpp)
 // the PSP's save/load screens over the last frame (pspdevice.cpp)
 void utilityDialog(int32 (*step)(void));
 bool32 makeRasterTrueColour(Raster *raster);
@@ -173,6 +176,15 @@ struct InstanceDataHeader : rw::InstanceDataHeader
 	uint32      bakeNext;	// slot to replace next
 	uint32      bakeRecords;	// recorded this epoch (a model that never repeats itself stops)
 	uint32      bakeRecEpoch;
+	// the shine (environment map pass, psppipe.cpp) recorded the same way:
+	// its texture matrix is set before the copy is called
+	uint32     *envBake[4];
+	uint32      envBakeKey[4];
+	uint32      envBakeEpoch[4];
+	uint32      envBakeNext;
+	// the model's box (model space), for the clipping check (0: not made yet)
+	uint8       boxState;
+	TessCell    box;
 	// vertex layout (offsets in bytes, -1: not there) and the compact
 	// formats (see makeLayout in psppipe.cpp): 16 bit positions are
 	// posCenter + q*posStep, 16 bit UVs are uvOffset + q/32767*uvRange
@@ -309,7 +321,7 @@ void setWorldMatrixCameraSpace(const Matrix *mat);
 extern V3d camWorldPos;	// camera relative rendering, see pspdevice.cpp
 void getClipCamera(float32 *view16, float32 *projX, float32 *projY, float32 *nearZ);
 extern uint32 camSerial;	// changes with every camera update
-extern uint32 clipStats[10];	// atomics checked, atomics clipped, triangles clipped, triangles dropped, vertices transformed, areas checked, areas partly in
+extern uint32 clipStats[11];	// atomics checked, atomics clipped, triangles clipped, triangles dropped, vertices transformed, areas checked, areas partly in
 extern int32 clipEnabled;	// CPU clipping of triangles the GE would drop (holes)
 extern int32 compactVertices;	// 16 bit positions/UVs for world models (psppipe.cpp)
 extern uint32 compactStats[3];	// models with 16 bit positions, with 16 bit UVs, vertex bytes saved
@@ -318,7 +330,7 @@ void forgetGeState(void);	// GE state was set behind the device's caches
 extern float32 envMapFadeStart, envMapFadeEnd;	// the cars' shine fades out between (metres)
 extern int32 vehProfPass;	// the game draws a car: 1 its body, 2 its see-through parts (log)
 extern uint32 vehProf[11];	// what drawing the cars' parts cost (psppipe.cpp, log)
-extern uint32 envStats[4];	// models with a shine drawn, meshes, models too far, microseconds drawing it (log)
+extern uint32 envStats[6];	// models with a shine drawn, meshes, models too far, microseconds drawing it, of the models: replayed, recorded (log)
 void drawArray(int32 prim, int32 vtype, int32 count, const void *indices, const void *vertices);
 Image *grabFrameBuffer(void);
 // the previous frame (kept in VRAM) blended over this one with alpha,

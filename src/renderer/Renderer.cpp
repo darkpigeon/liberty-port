@@ -26,7 +26,7 @@
 #include "Debug.h"
 #ifdef PSP
 #include "../skel/psp/psptune.h"
-namespace rw { namespace psp { extern int32 worldDepthBias; extern uint32 envStats[4]; extern int32 vehProfPass; } }
+namespace rw { namespace psp { extern int32 worldDepthBias; extern uint32 envStats[6]; extern int32 vehProfPass; extern uint32 shareLightsKey; } }
 int pspVisibleEntities;	// profiling (re3_log.txt)
 unsigned int pspSlowestEntityUs; int pspSlowestEntity;	// this frame (spike log)
 #endif
@@ -268,8 +268,13 @@ CRenderer::RenderOneNonRoad(CEntity *e)
 #ifdef PSP
 	uint32 pspBodyT0 = pspTimeUs();
 	uint32 pspShine0 = rw::psp::envStats[3];
-	if(e->IsVehicle())
+	if(e->IsVehicle()){
 		rw::psp::vehProfPass = 1;
+		// the car's parts share one light setup (librw), a new key per car
+		static uint32 pspCarLightsKey;
+		if(++pspCarLightsKey == 0) pspCarLightsKey = 1;
+		rw::psp::shareLightsKey = pspCarLightsKey;
+	}
 #endif
 #ifdef EXTRA_MODEL_FLAGS
 	if(!e->IsBuilding() || CModelInfo::GetModelInfo(e->GetModelIndex())->RenderDoubleSided()){
@@ -293,6 +298,7 @@ CRenderer::RenderOneNonRoad(CEntity *e)
 		BACKFACE_CULLING_ON;
 #ifdef PSP
 		rw::psp::vehProfPass = 0;
+		rw::psp::shareLightsKey = 0;
 		pspVehDraw.alphaUs += pspTimeUs() - pspAlphaT0;
 		pspVehDraw.shineUs += rw::psp::envStats[3] - pspShine0;
 #endif

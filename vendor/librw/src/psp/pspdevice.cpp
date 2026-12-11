@@ -1167,6 +1167,21 @@ static GeLightCache lightCache = { -1 };
 static uint32 matCache[6];
 static bool matCacheValid;
 
+// the material colour was sent behind the cache (the lights weren't)
+void
+invalidateMaterialCache(void)
+{
+	matCacheValid = false;
+}
+
+// GE state and the material colour set behind the caches, the lights not
+void
+forgetGeStateKeepLights(void)
+{
+	invalidateGeState();
+	matCacheValid = false;
+}
+
 void
 invalidateLightingCache(void)
 {
@@ -1299,8 +1314,10 @@ bakeRecordEnd(unsigned int *start)
 	return b;
 }
 
+// keepLights: the copy doesn't touch the lights (a lit model's copy, or
+// the shine's), so the light cache stays valid
 bool32
-bakeReplay(uint32 *b)
+bakeReplay(uint32 *b, bool32 keepLights)
 {
 	ensureFrame();
 	if(listFull || gu_list->current + 8 >= listLimit)
@@ -1312,12 +1329,22 @@ bakeReplay(uint32 *b)
 	gu_list->current = p;
 	// the copy changed the GE state behind the caches
 	bakeForgetState();
-	lightCache.n = -1;
+	if(!keepLights)
+		lightCache.n = -1;
 	bakeStats[1]++;
 	if(++drawsSinceStall >= 16)
 		kickGE();
 	return 1;
 }
+
+// One car's parts share one light setup: the game sets shareLightsKey
+// (a new value for each car) while it draws the car's parts; the lights
+// found for its first lit part are used for the others, and as they're the
+// same, nothing is sent to the GE again.
+uint32 shareLightsKey;
+static uint32 sharedLightsKey;
+static RGBAf sharedAmbient;
+static GeLightCache sharedLights;
 
 // returns whether the geometry is lit
 int32
@@ -1332,6 +1359,15 @@ setupLights(Atomic *atomic)
 	lightData.numLocals = 8;
 
 	ensureFrame();
+	GeLightCache lc;
+	int32 n = 0;
+	if(shareLightsKey && atomic && (atomic->geometry->flags & Geometry::LIGHT) && sharedLightsKey == shareLightsKey){
+		ambientLight = sharedAmbient;
+		lc = sharedLights;
+		n = lc.n;
+		goto send;
+	}
+	{
 	int32 lit = 0;
 	if(atomic == nil || (atomic->geometry->flags & Geometry::LIGHT)){
 		if(atomic)
@@ -1352,8 +1388,6 @@ setupLights(Atomic *atomic)
 
 	ambientLight = lightData.numAmbients ? lightData.ambient : makeRGBAf(0.0f, 0.0f, 0.0f, 1.0f);
 
-	GeLightCache lc;
-	int32 n = 0;
 	for(int32 i = 0; i < lightData.numDirectionals && n < 4; i++){
 		Light *l = lightData.directionals[i];
 		V3d *at = &l->getFrame()->getLTM()->at;
@@ -1378,6 +1412,13 @@ setupLights(Atomic *atomic)
 		n++;
 	}
 	lc.n = n;
+	if(shareLightsKey && atomic){
+		sharedLightsKey = shareLightsKey;
+		sharedAmbient = ambientLight;
+		sharedLights = lc;
+	}
+	}
+send:
 	bool allSame = lightCache.n == n;
 	for(int32 i = 0; i < n; i++){
 		bool same = lightCache.n >= 0 && i < lightCache.n &&

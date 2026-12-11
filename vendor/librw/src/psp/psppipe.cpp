@@ -1108,7 +1108,7 @@ chooseTess(Atomic *atomic, InstanceDataHeader *header)
 // the GE as they are.
 //
 int32 clipEnabled = 1;
-uint32 clipStats[10];
+uint32 clipStats[11];	// [10]: models the box test let through without the check
 float32 clipGuardPx = 1800.0f;	// how far outside the screen a corner may go (pixels)
 
 static struct {
@@ -1159,8 +1159,39 @@ clipCode(float32 x, float32 y, float32 z)
 	return c;
 }
 
+static int cellTest(const TessCell *ch);
+
+// the model's box in model space (made once, from its vertices)
+static bool
+modelBox(InstanceDataHeader *header)
+{
+	if(header->boxState == 0){
+		header->boxState = 2;	// (none)
+		uint32 nv = header->totalNumVertex;
+		if(nv == 0 || header->vertexBuffer == nil)
+			return false;
+		float32 tmp[3];
+		const float32 *p = vertexPos(header, 0, tmp);
+		float32 lo[3] = { p[0], p[1], p[2] }, hi[3] = { p[0], p[1], p[2] };
+		for(uint32 i = 1; i < nv; i++){
+			p = vertexPos(header, i, tmp);
+			for(int k = 0; k < 3; k++){
+				if(p[k] < lo[k]) lo[k] = p[k];
+				if(p[k] > hi[k]) hi[k] = p[k];
+			}
+		}
+		header->box.cx = (lo[0] + hi[0])*0.5f; header->box.hx = (hi[0] - lo[0])*0.5f;
+		header->box.cy = (lo[1] + hi[1])*0.5f; header->box.hy = (hi[1] - lo[1])*0.5f;
+		header->box.cz = (lo[2] + hi[2])*0.5f; header->box.hz = (hi[2] - lo[2])*0.5f;
+		header->boxState = 1;
+	}
+	return header->boxState == 1;
+}
+
 // decide whether the atomic needs the CPU check (its bounding sphere reaches
-// out of the guard band frustum)
+// out of the guard band frustum, and then its box: the sphere of a long
+// part, a car's body, takes in much more than the part, and checking every
+// vertex and triangle of it cost about 0.6 ms a part, mostly for nothing)
 static void
 clipSetup(Atomic *atomic)
 {
@@ -1230,6 +1261,12 @@ clipSetup(Atomic *atomic)
 	}
 	for(int i = 0; i < 9; i++)
 		clip.am[i] = fabsf(clip.m[i]);
+	// the box inside the guard band (the GE takes it as it is), or out of
+	// sight (whatever the GE drops isn't seen): no check
+	if(modelBox(header) && cellTest(&header->box) != 1){
+		clipStats[10]++;
+		return;
+	}
 	clip.cellsOf = nil;
 	clip.active = true;
 	clipStats[1]++;
@@ -1583,7 +1620,7 @@ bakeLookup(InstanceDataHeader *header, int32 lit, uint32 *key, unsigned int **re
 	*key = bakeKeyFor(header, lit);
 	for(int i = 0; i < 4; i++)
 		if(header->bake[i] && header->bakeEpoch[i] == bakeEpoch && header->bakeKey[i] == *key){
-			if(bakeReplay(header->bake[i])){
+			if(bakeReplay(header->bake[i], lit)){	// (a lit copy leaves the lights alone)
 				drawCalls += header->numMeshes;
 				bakeWhy = BAKE_REPLAYED;
 				return 1;
@@ -1728,7 +1765,53 @@ static RawMatrix normal2texcoord = {
 // the distance (envMapFadeStart .. envMapFadeEnd): far away it's a few
 // pixels, and most cars in traffic are.
 float32 envMapFadeStart = 25.0f, envMapFadeEnd = 45.0f;
-uint32 envStats[4];	// models with a shine drawn, meshes, models too far, microseconds drawing it (log)
+uint32 envStats[6];	// models with a shine drawn, meshes, models too far, microseconds drawing it, of the models: replayed, recorded (log)
+
+// the shine's texture matrix: model normal -> world -> env frame space -> uv
+static void
+setEnvTexMatrix(Atomic *atomic, Frame *frame)
+{
+	Matrix invMat;
+	Matrix::invert(&invMat, frame->getLTM());
+	RawMatrix inv, world, tmp, envMtx;
+	convMatrix(&inv, &invMat);
+	inv.pos.set(0.0f, 0.0f, 0.0f);
+	convMatrix(&world, atomic->getFrame()->getLTM());
+	world.pos.set(0.0f, 0.0f, 0.0f);
+	float uscale = fabs(normal2texcoord.right.x);
+	normal2texcoord.right.x = MatFX::envMapFlipU ? -uscale : uscale;
+	RawMatrix::mult(&tmp, &world, &inv);
+	RawMatrix::mult(&envMtx, &tmp, &normal2texcoord);
+	ScePspFMatrix4 texMat;
+	memcpy(&texMat, &envMtx, sizeof(texMat));
+	sceGuSetMatrix(GU_TEXTURE, &texMat);
+}
+
+// what the shine's recorded commands depend on: the context, the fade, the
+// colour way, and every reflective mesh's texture, colour and strength
+static uint32
+envBakeKeyFor(InstanceDataHeader *header, float32 fade, bool vertexColours)
+{
+	uint32 k = bakeContextKey(0) ^ 0x5BD1E995u;
+	k = (k ^ (uint32)(fade*8.0f + 0.5f)) * 0x01000193u;
+	k = (k ^ (vertexColours ? 1u : 0u) ^ (MatFX::envMapUseMatColor ? 2u : 0u)) * 0x01000193u;
+	InstanceData *inst = header->inst;
+	for(uint32 n = 0; n < header->numMeshes; n++, inst++){
+		MatFX *matfx = MatFX::get(inst->material);
+		if(matfx == nil || matfx->type != MatFX::ENVMAP)
+			continue;
+		MatFX::Env *env = &matfx->fx[0].env;
+		if(env->tex == nil || env->coefficient <= 0.0f)
+			continue;
+		RGBA col = MatFX::envMapUseMatColor ? inst->material->color : MatFX::envMapColor;
+		uint32 coef;
+		memcpy(&coef, &env->coefficient, 4);
+		k = (k ^ (uint32)(uintptr)env->tex) * 0x01000193u;
+		k = (k ^ (col.red | col.green<<8 | col.blue<<16 | (uint32)col.alpha<<24)) * 0x01000193u;
+		k = (k ^ coef) * 0x01000193u;
+	}
+	return k;
+}
 
 static void
 renderEnvPasses(Atomic *atomic, InstanceDataHeader *header)
@@ -1766,11 +1849,69 @@ renderEnvPasses(Atomic *atomic, InstanceDataHeader *header)
 	rw::SetRenderState(DESTBLEND, BLENDONE);
 	rw::SetRenderState(ZWRITEENABLE, 0);
 	rw::SetRenderState(VERTEXALPHA, 1);
-	setLighting(0);
 	// a layout with vertex colours can't leave them out of the stride, and
 	// the GE would take them for the colour: there the colour comes from a
 	// fixed blend factor instead (texture * colour * coefficient + screen)
 	bool vertexColours = (header->vertexType & GU_COLOR_BITS) != 0;
+
+	// Recorded like the models (bake): the commands of the whole pass are
+	// recorded once and called after, with the texture matrix (which follows
+	// the camera and the model) set before the call. Only when all its
+	// reflective meshes use one frame (usually all: the camera's), outside
+	// the CPU clipping and the split triangles near the camera. The fade is
+	// then in eighths, so a car moving through it records a few versions.
+	Frame *oneFrame = nil;
+	bool sameFrame = true;
+	uint32 envMeshes = 0;
+	for(inst = header->inst, n = 0; n < header->numMeshes; n++, inst++){
+		MatFX *matfx = MatFX::get(inst->material);
+		if(matfx == nil || matfx->type != MatFX::ENVMAP)
+			continue;
+		MatFX::Env *env = &matfx->fx[0].env;
+		if(env->tex == nil || env->coefficient <= 0.0f)
+			continue;
+		Frame *frame = env->frame ? env->frame : cam->getFrame();
+		if(oneFrame == nil) oneFrame = frame;
+		else if(frame != oneFrame) sameFrame = false;
+		envMeshes++;
+	}
+	bool canBake = sameFrame && oneFrame && bakeAllowed && bakeEnabled && !clip.active && !drawTess;
+	unsigned int *rec = nil;
+	uint32 key = 0;
+	if(canBake){
+		fade = floorf(fade*8.0f + 0.5f)*(1.0f/8.0f);
+		if(fade <= 0.0f){
+			envStats[2]++;
+			rw::SetRenderState(SRCBLEND, srcblend);
+			rw::SetRenderState(DESTBLEND, dstblend);
+			rw::SetRenderState(ZWRITEENABLE, zwrite);
+			return;
+		}
+		setEnvTexMatrix(atomic, oneFrame);
+		key = envBakeKeyFor(header, fade, vertexColours);
+		for(int i = 0; i < 4; i++)
+			if(header->envBake[i] && header->envBakeEpoch[i] == bakeEpoch && header->envBakeKey[i] == key){
+				if(bakeReplay(header->envBake[i], 1)){	// (the shine leaves the lights alone)
+					drawCalls += envMeshes;
+					envStats[0]++;
+					envStats[1] += envMeshes;
+					envStats[4]++;
+					forgetGeStateKeepLights();
+					rw::SetRenderState(SRCBLEND, srcblend);
+					rw::SetRenderState(DESTBLEND, dstblend);
+					rw::SetRenderState(ZWRITEENABLE, zwrite);
+					return;
+				}
+				break;
+			}
+		if(header->bakeRecEpoch != bakeEpoch){
+			header->bakeRecEpoch = bakeEpoch;
+			header->bakeRecords = 0;
+		}
+		if(header->bakeRecords < 12)
+			rec = bakeRecordStart(1);	// (1: the lights are left as they are)
+	}
+	setLighting(0);
 	Frame *matFrame = nil;
 	bool first = true;
 	for(inst = header->inst, n = 0; n < header->numMeshes; n++, inst++){
@@ -1781,29 +1922,13 @@ renderEnvPasses(Atomic *atomic, InstanceDataHeader *header)
 		if(env->tex == nil || env->coefficient <= 0.0f)
 			continue;
 		Frame *frame = env->frame ? env->frame : cam->getFrame();
-		if(first || frame != matFrame){
-			// texture matrix: model normal -> world -> env frame space -> uv
-			// (the same for every mesh with the same frame: usually all)
-			Matrix invMat;
-			Matrix::invert(&invMat, frame->getLTM());
-			RawMatrix inv, world, tmp, envMtx;
-			convMatrix(&inv, &invMat);
-			inv.pos.set(0.0f, 0.0f, 0.0f);
-			convMatrix(&world, atomic->getFrame()->getLTM());
-			world.pos.set(0.0f, 0.0f, 0.0f);
-			float uscale = fabs(normal2texcoord.right.x);
-			normal2texcoord.right.x = MatFX::envMapFlipU ? -uscale : uscale;
-			RawMatrix::mult(&tmp, &world, &inv);
-			RawMatrix::mult(&envMtx, &tmp, &normal2texcoord);
-			ScePspFMatrix4 texMat;
-			memcpy(&texMat, &envMtx, sizeof(texMat));
-			if(first){
-				sceGuTexMapMode(GU_TEXTURE_MATRIX, 0, 1);
-				sceGuTexProjMapMode(GU_NORMALIZED_NORMAL);
-			}
-			sceGuSetMatrix(GU_TEXTURE, &texMat);
-			matFrame = frame;
+		if(first){
+			sceGuTexMapMode(GU_TEXTURE_MATRIX, 0, 1);
+			sceGuTexProjMapMode(GU_NORMALIZED_NORMAL);
 		}
+		if(!canBake && (first || frame != matFrame))
+			setEnvTexMatrix(atomic, frame);	// (the same for every mesh with the same frame: usually all)
+		matFrame = frame;
 		first = false;
 		// (both send nothing when it's the texture of the mesh before)
 		setTexture(env->tex);
@@ -1826,10 +1951,33 @@ renderEnvPasses(Atomic *atomic, InstanceDataHeader *header)
 	if(!first){
 		envStats[0]++;
 		sceGuTexMapMode(GU_TEXTURE_COORDS, 0, 1);
-		if(vertexColours)
-			forgetGeState();	// (texture function and blend set behind the caches)
+	}
+	if(rec){
+		uint32 *b = bakeRecordEnd(rec);
+		if(b){
+			int slot = -1;
+			for(int i = 0; i < 4 && slot < 0; i++)
+				if(header->envBake[i] == nil || header->envBakeEpoch[i] != bakeEpoch)
+					slot = i;
+			if(slot < 0){
+				slot = header->envBakeNext;
+				header->envBakeNext = (header->envBakeNext + 1) & 3;
+			}
+			header->envBake[slot] = b;
+			header->envBakeKey[slot] = key;
+			header->envBakeEpoch[slot] = bakeEpoch;
+			header->bakeRecords++;
+			envStats[5]++;
+		}
+	}
+	if(!first){
 		// sceGuColor changed the material colour, make the next mesh resend it
-		invalidateLightingCache();
+		// (the lights weren't touched); with vertex colours the texture
+		// function and blend were set behind the caches too
+		if(vertexColours)
+			forgetGeStateKeepLights();
+		else
+			invalidateMaterialCache();
 	}
 	rw::SetRenderState(SRCBLEND, srcblend);
 	rw::SetRenderState(DESTBLEND, dstblend);

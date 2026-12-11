@@ -2310,19 +2310,21 @@ psPrintMemory(const char *where)
 	rw::psp::listPeakBytes = 0;
 	rw::psp::listDroppedDraws = 0;
 	logModelMemory();
-	debug("CLIP models checked %u, clipped %u, triangles clipped %u, dropped %u, vertices %u, areas %u (%u partly in), triangles checked %u whole models %u by area (per 60 frames), %u triangles listed by area\n",
-		(unsigned)rw::psp::clipStats[0], (unsigned)rw::psp::clipStats[1], (unsigned)rw::psp::clipStats[2], (unsigned)rw::psp::clipStats[3],
+	debug("CLIP models checked %u, clipped %u (%u more let through by their box), triangles clipped %u, dropped %u, vertices %u, areas %u (%u partly in), triangles checked %u whole models %u by area (per 60 frames), %u triangles listed by area\n",
+		(unsigned)rw::psp::clipStats[0], (unsigned)rw::psp::clipStats[1], (unsigned)rw::psp::clipStats[10], (unsigned)rw::psp::clipStats[2], (unsigned)rw::psp::clipStats[3],
 		(unsigned)rw::psp::clipStats[4], (unsigned)rw::psp::clipStats[5], (unsigned)rw::psp::clipStats[6],
 		(unsigned)rw::psp::clipStats[7], (unsigned)rw::psp::clipStats[8], (unsigned)rw::psp::clipStats[9]);
 	memset(rw::psp::clipStats, 0, 9*sizeof(rw::psp::clipStats[0]));	// ([9] counts up)
+	rw::psp::clipStats[10] = 0;
 	debug("BAKE models recorded %u, replayed %u, refused %u, pool emptied %u times, building draws %u (%u clipped) (per 60 frames)%s\n",
 		(unsigned)rw::psp::bakeStats[0], (unsigned)rw::psp::bakeStats[1], (unsigned)rw::psp::bakeStats[2],
 		(unsigned)rw::psp::bakeStats[3], (unsigned)rw::psp::bakeStats[4], (unsigned)rw::psp::bakeStats[5],
 		rw::psp::bakeEnabled ? "" : ", off");
 	memset(rw::psp::bakeStats, 0, sizeof(rw::psp::bakeStats));
 	if(rw::psp::envMapEnabled){
-		debug("SHINE models with it drawn %u (%u meshes), %u too far for it (beyond %d m) (per 60 frames)\n",
-			(unsigned)rw::psp::envStats[0], (unsigned)rw::psp::envStats[1], (unsigned)rw::psp::envStats[2], (int)rw::psp::envMapFadeEnd);
+		debug("SHINE models with it drawn %u (%u meshes; %u replayed, %u recorded), %u too far for it (beyond %d m) (per 60 frames)\n",
+			(unsigned)rw::psp::envStats[0], (unsigned)rw::psp::envStats[1], (unsigned)rw::psp::envStats[4], (unsigned)rw::psp::envStats[5],
+			(unsigned)rw::psp::envStats[2], (int)rw::psp::envMapFadeEnd);
 		memset(rw::psp::envStats, 0, sizeof(rw::psp::envStats));
 	}
 }
