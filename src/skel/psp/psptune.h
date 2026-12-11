@@ -114,6 +114,7 @@ int pspSfxCacheUsedKB(void);
 extern int pspChaseSounds;	// chase_sounds in psp_settings.txt (psp.cpp)
 extern int pspDeadBodyLimit;	// dead_body_limit in psp_settings.txt (psp.cpp)
 extern int pspMergeLogicSteps;	// merge_logic_steps in psp_settings.txt (psp.cpp)
+extern int pspFarCharacterAnim;	// far_character_anim in psp_settings.txt (psp.cpp)
 extern unsigned int pspMergedSteps;	// game steps merged (two in one), for the log
 void pspLimitDeadBodies(void);	// every frame (Population.cpp)
 extern int pspChaseSoundLimit;	// chase_sound_limit in psp_settings.txt (psp.cpp)
@@ -169,6 +170,7 @@ struct PspPedProf {
 	// people, gangs, wanted-level police...), 1 the mission's (MISSION_CHAR)
 	unsigned int pedBy[2], pedByUs[2];
 	unsigned int pedCops, pedCopsUs;	// police on foot, any owner
+	unsigned int animNear, animFar, animFarSkipped;	// ped skeletons: near, far and animated, far and left for now
 };
 extern PspPedProf pspPedProf;
 // the code that asks for line of sight tests (World.cpp)

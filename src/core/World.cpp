@@ -1877,6 +1877,48 @@ CWorld::RemoveStaticObjects()
 	}
 }
 
+#ifdef PSP
+// far_character_anim: a character more than 20 m from the camera (drawn with
+// its low detail parts) gets its skeleton animated every pspFarCharacterAnim
+// steps, with the time of the steps in between, so its animations keep their
+// speed; the walk is spread over the steps (CWorld::Process). The player and
+// the near ones every step. Per pool place: who it was, the time kept, the turn.
+static struct { CPed *ped; float kept; uint8 turn; } pspFarAnim[NUMPEDS];
+static bool
+PspFarPedAnim(CPed *ped, float &dt)
+{
+	int every = pspFarCharacterAnim;
+	int i = CPools::GetPedPool()->GetJustIndex_NoFreeAssert(ped);
+	if(i < 0 || i >= NUMPEDS)
+		return false;
+	auto &s = pspFarAnim[i];
+	if(s.ped != ped){
+		s.ped = ped;
+		s.kept = 0.0f;
+		s.turn = i % 3;	// (spread over the steps)
+	}
+	bool far = every > 1 && !ped->IsPlayer() &&
+		(ped->GetPosition() - TheCamera.GetPosition()).MagnitudeSqr() > sq(20.0f);
+	if(!far){
+		// near (or it came near): now, with whatever time it kept
+		dt += s.kept;
+		s.kept = 0.0f;
+		pspPedProf.animNear++;
+		return false;
+	}
+	if(++s.turn < every){
+		s.kept += dt;
+		pspPedProf.animFarSkipped++;
+		return true;
+	}
+	s.turn = 0;
+	dt += s.kept;
+	s.kept = 0.0f;
+	pspPedProf.animFar++;
+	return false;
+}
+#endif
+
 void
 CWorld::Process(void)
 {
@@ -1914,10 +1956,24 @@ CWorld::Process(void)
 			if(movingEnt->m_rwObject && RwObjectGetType(movingEnt->m_rwObject) == rpCLUMP &&
 #endif
 			   RpAnimBlendClumpGetFirstAssociation(movingEnt->GetClump())) {
+#ifdef PSP
+				float animDt = movingEnt->IsObject() ? CTimer::GetTimeStepNonClippedInSeconds() : CTimer::GetTimeStepInSeconds();
+				float stepDt = animDt;
+				if(movingEnt->IsPed() && PspFarPedAnim((CPed*)movingEnt, animDt))
+					continue;	// (its time is kept for its next update)
+				RpAnimBlendClumpUpdateAnimations(movingEnt->GetClump(), animDt);
+				if(animDt > stepDt * 1.01f){
+					// the walk the animation gave covers the steps it waited: one
+					// step's worth, as the ped moves by it each step until the next
+					CPed *ped = (CPed*)movingEnt;
+					ped->m_vecAnimMoveDelta *= stepDt / animDt;
+				}
+#else
 				RpAnimBlendClumpUpdateAnimations(movingEnt->GetClump(),
 				                                 movingEnt->IsObject()
 				                                              ? CTimer::GetTimeStepNonClippedInSeconds()
 				                                              : CTimer::GetTimeStepInSeconds());
+#endif
 			}
 		}
 #ifdef PSP

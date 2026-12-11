@@ -383,6 +383,8 @@ int pspDeadBodyLimit = 12;	// dead_body_limit: most dead characters lying around
 static bool gotDeadBodyLimit;
 int pspMergeLogicSteps = 1;	// merge_logic_steps: one game step for two when behind (main.cpp Idle)
 static bool gotMergeLogicSteps;
+int pspFarCharacterAnim = 3;	// far_character_anim: skeletons beyond 20 m every this many steps (World.cpp)
+static bool gotFarCharacterAnim;
 static int pspVectorUnit = 1;
 int pspAudioLog;	// testing aid: autostart.txt "audiolog"
 static int pspTestHoldR;
@@ -570,6 +572,9 @@ static const char *tuneHelp =
 	"#   step of twice the time instead of running its logic twice (half the CPU for\n"
 	"#   the game, as the PC game did when slow: physics and AI a little coarser).\n"
 	"#   0 = two full steps (the logic costs double in big fights) (default 1)\n"
+	"# far_character_anim: characters more than 20 m from the camera (low detail) get\n"
+	"#   their skeleton animated every this many game steps, with the time of the\n"
+	"#   steps between, so they move as fast as before (1-4, default 3; 1 = every step)\n"
 	"# dead_body_limit: at most this many dead characters lying around outside (12):\n"
 	"#   past it, random characters' bodies fade out (off screen first, then the oldest).\n"
 	"#   The scripts' characters (shop clerks, dancers) count but are left to the\n"
@@ -640,6 +645,7 @@ pspLoadTune(void)
 			else if(strcmp(key, "chase_sounds") == 0){ pspChaseSounds = (int)val != 0; gotChaseSounds = true; found--; }
 			else if(strcmp(key, "dead_body_limit") == 0){ pspDeadBodyLimit = (int)val < 0 ? 0 : (int)val; gotDeadBodyLimit = true; found--; }
 			else if(strcmp(key, "merge_logic_steps") == 0){ pspMergeLogicSteps = (int)val != 0; gotMergeLogicSteps = true; found--; }
+			else if(strcmp(key, "far_character_anim") == 0){ pspFarCharacterAnim = Clamp((int)val, 1, 4); gotFarCharacterAnim = true; found--; }
 			else if(strcmp(key, "chase_sound_limit") == 0){ pspChaseSoundLimit = (int)val <= 0 ? 0 : Clamp((int)val, 4, 27); gotChaseSoundLimit = true; found--; }
 			else if(strcmp(key, "crash_log") == 0) ;	// (read at the start: crashLogSetting)
 			else if(strcmp(key, "audio") == 0) pspTune.audio = (int)val;
@@ -725,7 +731,7 @@ pspLoadTune(void)
 #endif
 	// new file, or settings added by a newer version missing: (re)write it
 	// with the current values so every setting is listed
-	if(found < 29 || version < SETTINGS_VERSION || limited || oldName || !gotReflectionDistance || !gotChaseSounds || !gotChaseSoundLimit || !gotDeadBodyLimit || !gotMergeLogicSteps){	// (a file from before car_reflections_distance: written again with it)	// (limited: the file shows what's used)
+	if(found < 29 || version < SETTINGS_VERSION || limited || oldName || !gotReflectionDistance || !gotChaseSounds || !gotChaseSoundLimit || !gotDeadBodyLimit || !gotMergeLogicSteps || !gotFarCharacterAnim){	// (a file from before car_reflections_distance: written again with it)	// (limited: the file shows what's used)
 		f = fopen(pspUserPath(SETTINGS_FILE), "w");
 		if(f){
 			fputs(tuneHelp, f);
@@ -751,14 +757,15 @@ pspLoadTune(void)
 			fprintf(f, "chase_sound_limit=%d\n", pspChaseSoundLimit);
 			fprintf(f, "dead_body_limit=%d\n", pspDeadBodyLimit);
 			fprintf(f, "merge_logic_steps=%d\n", pspMergeLogicSteps);
+			fprintf(f, "far_character_anim=%d\n", pspFarCharacterAnim);
 			fclose(f);
 		}
 	}
 	char b[320];
-	snprintf(b, sizeof(b), "settings: draw_distance %d lod_scale %.2f peds %.2f cars %.2f shadows %d particles %d water %d reflections %d ground_fix %.1f audio %d music %d near %.2f bias %d/%d chase_sounds %d limit %d bodies %d merge_steps %d\n",
+	snprintf(b, sizeof(b), "settings: draw_distance %d lod_scale %.2f peds %.2f cars %.2f shadows %d particles %d water %d reflections %d ground_fix %.1f audio %d music %d near %.2f bias %d/%d chase_sounds %d limit %d bodies %d merge_steps %d far_anim %d\n",
 		(int)pspTune.drawDistance, pspTune.lodScale, pspTune.pedDensity, pspTune.carDensity,
 		pspTune.shadows, pspTune.particles, pspTune.detailWater, pspTune.carReflections, pspTune.groundFix,
-		pspTune.audio, pspTune.music, pspTune.nearClip, pspTune.roadDepthBias, pspTune.decalDepthBias, pspChaseSounds, pspChaseSoundLimit, pspDeadBodyLimit, pspMergeLogicSteps);
+		pspTune.audio, pspTune.music, pspTune.nearClip, pspTune.roadDepthBias, pspTune.decalDepthBias, pspChaseSounds, pspChaseSoundLimit, pspDeadBodyLimit, pspMergeLogicSteps, pspFarCharacterAnim);
 	pspLog(b);
 	extern int pspApplyHeapLimit(int);
 	pspApplyHeapLimit(pspHeapLimitKB);
@@ -2864,8 +2871,10 @@ psCameraShowRaster(RwCamera *camera)
 				pspMergedSteps = 0;
 			}
 			// the peds in it: whose, police, and what their control costs
-			debug("PROF peds by owner a frame: random %u.%u (%u.%u ms), mission %u.%u (%u.%u ms) | police on foot %u.%u (%u.%u ms)\n",
-				PCALLS(p.pedBy[0]), PMS(p.pedByUs[0]), PCALLS(p.pedBy[1]), PMS(p.pedByUs[1]), PCALLS(p.pedCops), PMS(p.pedCopsUs));
+			debug("PROF peds by owner a frame: random %u.%u (%u.%u ms), mission %u.%u (%u.%u ms) | police on foot %u.%u (%u.%u ms) | "
+				"skeletons: near %u.%u, far animated %u.%u, far waiting %u.%u a frame\n",
+				PCALLS(p.pedBy[0]), PMS(p.pedByUs[0]), PCALLS(p.pedBy[1]), PMS(p.pedByUs[1]), PCALLS(p.pedCops), PMS(p.pedCopsUs),
+				PCALLS(p.animNear), PCALLS(p.animFar), PCALLS(p.animFarSkipped));
 			// the vehicles in it: who made them and what their control costs
 			debug("PROF vehicles a frame: player's %u.%u (%u.%u ms), traffic %u.%u (%u.%u ms), mission %u.%u (%u.%u ms), parked %u.%u (%u.%u ms), "
 				"other %u.%u (%u.%u ms) | standing still, no driver %u.%u (%u.%u ms) | wrecked %u.%u, police %u.%u\n",
