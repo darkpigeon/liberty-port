@@ -1048,6 +1048,13 @@ void CGame::InitialiseWhenRestarting(void)
 
 void CGame::Process(void) 
 {
+#ifdef PSP
+	// frame profiler (PROF process in re3_log.txt; slots in psptune.h)
+	PSPPROF_DECL;
+#define LAP(n) PSPPROF_LAP(n)
+#else
+#define LAP(n)
+#endif
 	// with the menu up the game is paused and the pads and the menu run once per rendered
 	// frame instead, see Idle(), so the menu is as smooth as the game
 	if (!FrontEndMenuManager.m_bMenuActive) {
@@ -1069,8 +1076,10 @@ void CGame::Process(void)
 	if (!CCutsceneMgr::IsCutsceneProcessing() && !CTimer::GetIsCodePaused() && !FrontEndMenuManager.m_bMenuActive)
 		FrontEndMenuManager.Process();
 	POP_MEMID();
+	LAP(30);
 
 	CStreaming::Update();
+	LAP(16);
 	if (!CTimer::GetIsPaused())
 	{
 		CTheZones::Update();
@@ -1087,6 +1096,7 @@ void CGame::Process(void)
 		PUSH_MEMID(MEMID_SCRIPT);
 		CTheScripts::Process();
 		POP_MEMID();
+		LAP(17);
 
 		CCollision::Update();
 		CTrain::UpdateTrains();
@@ -1103,6 +1113,7 @@ void CGame::Process(void)
 		CParticle::Update();
 		gFireManager.Update();
 		CPopulation::Update();
+		LAP(18);
 		CWeapon::UpdateWeapons();
 		if (!CCutsceneMgr::IsRunning())
 			CTheCarGenerators::Process();
@@ -1115,8 +1126,10 @@ void CGame::Process(void)
 		CReplay::Update();
 
 		PUSH_MEMID(MEMID_WORLD);
+		LAP(21);
 		CWorld::Process();
 		POP_MEMID();
+		LAP(19);
 
 		gAccidentManager.Update();
 		CPacManPickups::Update();
@@ -1143,10 +1156,12 @@ void CGame::Process(void)
 			CCarCtrl::RemoveDistantCars();
 			POP_MEMID();
 		}
+		LAP(20);
 	}
 #ifdef GTA_PS2
 	CMemCheck::DoTest();
 #endif
+#undef LAP
 }
 
 #ifdef USE_CUSTOM_ALLOCATOR

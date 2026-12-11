@@ -133,10 +133,16 @@ void pspRamCounterDraw(void);	// the on-screen memory counter (pspcheats.cpp)	//
 //  8 roads 9 world 10 water 11 fading/boats 12 shadows 13 coronas 14 particles 15 other fx
 // 16 streaming 17 scripts 18 population 19 world process 20 camera/rest 21 misc updates
 // 24 motion blur/colour filter 25 hud 26 radar 27 messages/other 2d 28 fonts
-// 29 alpha list insertion
+// 29 alpha list insertion 30 cutscene/menu/pads (before streaming) 31 animations
+// 22 ProcessControl 23 collision (22, 23, 31: parts of 19)
 #define PSPPROF_SLOTS 32
 extern unsigned int pspProf[PSPPROF_SLOTS];
 unsigned int pspTimeUs(void);
 #define PSPPROF_DECL unsigned int pspT_ = pspTimeUs()
 extern volatile int pspLastLap;	// the frame part that finished last (freeze watchdog)
-#define PSPPROF_LAP(n) do { unsigned int t_ = pspTimeUs(); pspProf[n] += t_ - pspT_; pspT_ = t_; pspLastLap = (n); } while(0)
+// a part of a frame over half a second: logged (and written out) at once,
+// with its name, by the thread that ran it (psp.cpp)
+void pspProfSlow(int n, unsigned int us);
+#define PSPPROF_SLOW_US 500000
+#define PSPPROF_LAP(n) do { unsigned int t_ = pspTimeUs(); unsigned int d_ = t_ - pspT_; pspProf[n] += d_; pspT_ = t_; pspLastLap = (n); \
+	if(d_ > PSPPROF_SLOW_US) pspProfSlow(n, d_); } while(0)

@@ -592,6 +592,7 @@ pspTimeUs(void)
 	return sceKernelGetSystemTimeLow();
 }
 
+
 void
 pspLoadTune(void)
 {
@@ -3949,4 +3950,23 @@ pspSaveDetail(char *out, int size)
 	snprintf(out, size, "%s.\n%s%s\nDay %d, $%d.\n%.1f%% complete.",
 		island, place, place[0] ? "." : "", (int)CStats::DaysPassed + 1,
 		(int)CWorld::Players[CWorld::PlayerInFocus].m_nMoney, progress);
+}
+
+// a part of a frame that took over half a second (PSPPROF_LAP, main.cpp's
+// PROF_END): named in the log at once, so a long freeze says where it was
+void
+pspProfSlow(int n, unsigned int us)
+{
+	static const char *names[PSPPROF_SLOTS] = {
+		"game process (all of it)", "render list", "scene", "effects", "2d", "menus/fade", "end of frame (GE wait)", "horizon",
+		"roads", "world", "water", "fading/boats", "shadows", "coronas", "particles", "other effects",
+		"streaming", "scripts", "population", "world process (all of it)", "camera/rest", "misc updates", "ProcessControl", "collision",
+		"motion blur/colour filter", "hud", "radar", "messages/other 2d", "fonts", "alpha list", "cutscene/menu/pads", "animations" };
+	extern char *pspScriptNameNow(void);
+	char b[200];
+	snprintf(b, sizeof(b), "SLOW: %s took %u ms (part %d, cutscene %d, game state %d%s%s)\n",
+		n >= 0 && n < PSPPROF_SLOTS ? names[n] : "?", us/1000, n, (int)CCutsceneMgr::IsRunning(), (int)gGameState,
+		n == 17 ? ", last script " : "", n == 17 ? pspScriptNameNow() : "");
+	pspLog(b);
+	pspLogFlush();
 }

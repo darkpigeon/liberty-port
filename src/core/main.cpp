@@ -1585,6 +1585,11 @@ Render2dStuff(void)
 #include <pspkernel.h>
 #include "PlayerPed.h"
 unsigned int pspProf[PSPPROF_SLOTS];
+// Idle's parts (PROF ms in re3_log.txt): slots 0-7, see psptune.h
+static unsigned int pspProfT;
+#define PROF_START() (pspProfT = pspTimeUs())
+#define PROF_END(n) do { unsigned int t_ = pspTimeUs(); unsigned int d_ = t_ - pspProfT; pspProf[n] += d_; pspProfT = t_; pspLastLap = (n); \
+	if(d_ > PSPPROF_SLOW_US) pspProfSlow(n, d_); } while(0)
 namespace rw { namespace psp {
 void overlayBegin(void); void overlayEnd(void); int32 overlayReplay(void); void overlayDiscard(void);
 } }
@@ -1857,9 +1862,15 @@ RestoreMovingEntities(void)
 	ForAllDrawnEntities(RestoreEntity, 0.0f);
 }
 
+#ifndef PSP
+#define PROF_START()
+#define PROF_END(n)
+#endif
+
 void
 Idle(void *arg)
 {
+	PROF_START();
 #ifdef ASPECT_RATIO_SCALE
 	CDraw::SetAspectRatio(CDraw::FindAspectRatio());
 #endif
@@ -1955,6 +1966,7 @@ Idle(void *arg)
 	POP_MEMID();
 
 #endif
+	PROF_END(0);
 
 	if(CGame::bDemoMode && CTimer::GetTimeInMilliseconds() > (3*60 + 30)*1000 && !CCutsceneMgr::IsCutsceneProcessing()){
 		WANT_TO_LOAD = false;
@@ -2004,6 +2016,7 @@ Idle(void *arg)
 		CRenderer::PreRender();
 		tbEndTimer("PreRender");
 		POP_MEMID();
+		PROF_END(1);
 
 #ifdef FIX_BUGS
 		RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)FALSE); // TODO: temp? this fixes OpenGL render but there should be a better place for this
@@ -2028,10 +2041,12 @@ Idle(void *arg)
 		RwCameraSetFarClipPlane(Scene.camera, CTimeCycle::GetFarClip());
 		RwCameraSetFogDistance(Scene.camera, CTimeCycle::GetFogStart());
 #endif
+		PROF_END(7);
 
 		tbStartTimer(0, "RenderScene");
 		RenderScene();
 		tbEndTimer("RenderScene");
+		PROF_END(2);
 
 #ifdef EXTENDED_PIPELINES
 		CustomPipes::EnvMapRender();
@@ -2052,14 +2067,14 @@ Idle(void *arg)
 		}
 #endif
 
+		PROF_END(3);
 		tbStartTimer(0, "RenderMotionBlur");
 #ifdef PSP
 		{
 			extern void pspMotionBlurFrame(void);
-			unsigned int t0 = pspTimeUs();
 			TheCamera.RenderMotionBlur();	// the colour filter, and with Trails on their request
 			pspMotionBlurFrame();	// the trails (Trails, and the speed trails), before the HUD
-			pspProf[24] += pspTimeUs() - t0;
+			PROF_END(24);
 		}
 #else
 		TheCamera.RenderMotionBlur();
@@ -2073,6 +2088,7 @@ Idle(void *arg)
 		Render2dStuff();
 #endif
 		tbEndTimer("Render2dStuff");
+		PROF_END(4);
 	}else{
 #ifdef ASPECT_RATIO_SCALE
 		CameraSize(Scene.camera, nil, SCREEN_VIEWWINDOW, SCREEN_ASPECT_RATIO);
@@ -2114,8 +2130,10 @@ Idle(void *arg)
 
 	if (gbShowTimebars)
 		tbDisplay();
+	PROF_END(5);
 
 	DoRWStuffEndOfFrame();
+	PROF_END(6);
 
 	POP_MEMID();	// MEMID_RENDER
 

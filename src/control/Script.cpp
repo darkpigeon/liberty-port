@@ -768,6 +768,11 @@ void CRunningScript::Process()
 
 #ifdef PSP
 int pspScriptTrace;	// >0: log the next commands of all scripts (stuck fade diagnostics)
+// the script running now, for the log of a slow frame (psp.cpp)
+static char pspScriptName[9];
+char *pspScriptNameNow(void) { return pspScriptName; }
+void pspLogFlush(void);
+#include <pspthreadman.h>
 #endif
 
 int8 CRunningScript::ProcessOneCommand()
@@ -776,6 +781,8 @@ int8 CRunningScript::ProcessOneCommand()
 	++CTheScripts::CommandsExecuted;
 #ifdef PSP
 	uint32 traceIp = m_nIp;
+	memcpy(pspScriptName, m_abScriptName, 8);
+	uint32 cmdT0 = sceKernelGetSystemTimeLow();
 #endif
 	int32 command = (uint16)CTheScripts::Read2BytesFromScript(&m_nIp);
 #ifdef PSP
@@ -825,6 +832,17 @@ int8 CRunningScript::ProcessOneCommand()
 		char tmp[128];
 		sprintf(tmp, "Comm %d Cmp %d", command, m_bCondResult);
 		CDebug::DebugAddText(tmp);
+	}
+#endif
+#ifdef PSP
+	{
+		// one command over half a second: which one (a freeze in a mission
+		// says what the script asked for)
+		uint32 dt = sceKernelGetSystemTimeLow() - cmdT0;
+		if(dt > 500000){
+			debug("SLOW: script %.8s command %04x at %u took %u ms\n", m_abScriptName, (unsigned)command, traceIp, dt/1000);
+			pspLogFlush();
+		}
 	}
 #endif
 	return retval;

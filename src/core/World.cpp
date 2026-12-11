@@ -1,4 +1,7 @@
 #include "common.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#endif
 #include "Camera.h"
 #include "CarCtrl.h"
 #include "CopPed.h"
@@ -1862,6 +1865,10 @@ CWorld::Process(void)
 		CRecordDataForChase::ProcessControlCars();
 		CRecordDataForChase::SaveOrRetrieveCarPositions();
 	} else {
+#ifdef PSP
+		// PROF process: anims / control / collision (psptune.h slots 31, 22, 23)
+		unsigned int pspT0 = pspTimeUs();
+#endif
 		for(CPtrNode *node = ms_listMovingEntityPtrs.first; node; node = node->next) {
 			CEntity *movingEnt = (CEntity *)node->item;
 #ifdef FIX_BUGS // from VC
@@ -1876,6 +1883,11 @@ CWorld::Process(void)
 				                                              : CTimer::GetTimeStepInSeconds());
 			}
 		}
+#ifdef PSP
+		unsigned int pspTa = pspTimeUs();
+		pspProf[31] += pspTa - pspT0;	// animations
+		if(pspTa - pspT0 > PSPPROF_SLOW_US) pspProfSlow(31, pspTa - pspT0);
+#endif
 		for(CPtrNode *node = ms_listMovingEntityPtrs.first; node; node = node->next) {
 			CPhysical *movingEnt = (CPhysical *)node->item;
 			if(movingEnt->bRemoveFromWorld) {
@@ -1898,6 +1910,11 @@ CWorld::Process(void)
 			}
 		}
 		bForceProcessControl = false;
+#ifdef PSP
+		unsigned int pspT1 = pspTimeUs();
+		pspProf[22] += pspT1 - pspTa;	// ProcessControl
+		if(pspT1 - pspTa > PSPPROF_SLOW_US) pspProfSlow(22, pspT1 - pspTa);
+#endif
 		if(CReplay::IsPlayingBack()) {
 			for(CPtrNode *node = ms_listMovingEntityPtrs.first; node; node = node->next) {
 				CEntity *movingEnt = (CEntity *)node->item;
@@ -1998,6 +2015,13 @@ CWorld::Process(void)
 				}
 			}
 		}
+#ifdef PSP
+		{
+			unsigned int d = pspTimeUs() - pspT1;
+			pspProf[23] += d;	// collision (and peds in cars)
+			if(d > PSPPROF_SLOW_US) pspProfSlow(23, d);
+		}
+#endif
 		CMessages::Process();
 		Players[PlayerInFocus].Process();
 		CRecordDataForChase::SaveOrRetrieveCarPositions();
