@@ -316,6 +316,8 @@ extern uint32 compactStats[3];	// models with 16 bit positions, with 16 bit UVs,
 void invalidateLightingCache(void);
 void forgetGeState(void);	// GE state was set behind the device's caches
 extern float32 envMapFadeStart, envMapFadeEnd;	// the cars' shine fades out between (metres)
+extern int32 vehProfPass;	// the game draws a car: 1 its body, 2 its see-through parts (log)
+extern uint32 vehProf[11];	// what drawing the cars' parts cost (psppipe.cpp, log)
 extern uint32 envStats[4];	// models with a shine drawn, meshes, models too far, microseconds drawing it (log)
 void drawArray(int32 prim, int32 vtype, int32 count, const void *indices, const void *vertices);
 Image *grabFrameBuffer(void);

@@ -2909,6 +2909,14 @@ psCameraShowRaster(RwCamera *camera)
 					" | of those, shine %u.%u ms | people sitting in vehicles: skeletons animated %u.%u a frame (%u.%u ms), %u.%u of them beyond 25 m (not drawn)\n",
 					PCALLS(v.cars), PCALLS(v.people), PMS(v.peopleUs), PMS(v.bodyUs), PMS(v.alphaUs), PMS(v.shineUs),
 					PCALLS(p.animInCar), PMS(p.animInCarUs), PCALLS(p.animInCarFar));
+				// the cars' parts (librw): how many, set-up and drawing time,
+				// and whether their recorded commands were replayed
+				uint32 *q = rw::psp::vehProf;
+				debug("PROF vehicle parts a frame: body %u.%u, see-through %u.%u, meshes %u.%u | set-up (matrix, lights, checks) %u.%u ms, drawing %u.%u ms (shine not counted)"
+					" | replayed %u.%u, recorded %u.%u, drawn plain: clipped %u.%u, near detail %u.%u, recording off %u.%u, over the limit %u.%u\n",
+					PCALLS(q[0]), PCALLS(q[1]), PCALLS(q[2]), PMS(q[3]), PMS(q[4]),
+					PCALLS(q[5]), PCALLS(q[6]), PCALLS(q[7]), PCALLS(q[8]), PCALLS(q[9]), PCALLS(q[10]));
+				memset(rw::psp::vehProf, 0, sizeof(rw::psp::vehProf));
 				memset(&pspVehDraw, 0, sizeof(pspVehDraw));
 			}
 #undef PMS

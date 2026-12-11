@@ -26,7 +26,7 @@
 #include "Debug.h"
 #ifdef PSP
 #include "../skel/psp/psptune.h"
-namespace rw { namespace psp { extern int32 worldDepthBias; extern uint32 envStats[4]; } }
+namespace rw { namespace psp { extern int32 worldDepthBias; extern uint32 envStats[4]; extern int32 vehProfPass; } }
 int pspVisibleEntities;	// profiling (re3_log.txt)
 unsigned int pspSlowestEntityUs; int pspSlowestEntity;	// this frame (spike log)
 #endif
@@ -268,6 +268,8 @@ CRenderer::RenderOneNonRoad(CEntity *e)
 #ifdef PSP
 	uint32 pspBodyT0 = pspTimeUs();
 	uint32 pspShine0 = rw::psp::envStats[3];
+	if(e->IsVehicle())
+		rw::psp::vehProfPass = 1;
 #endif
 #ifdef EXTRA_MODEL_FLAGS
 	if(!e->IsBuilding() || CModelInfo::GetModelInfo(e->GetModelIndex())->RenderDoubleSided()){
@@ -282,6 +284,7 @@ CRenderer::RenderOneNonRoad(CEntity *e)
 #ifdef PSP
 		uint32 pspAlphaT0 = pspTimeUs();
 		pspVehDraw.bodyUs += pspAlphaT0 - pspBodyT0;
+		rw::psp::vehProfPass = 2;
 #endif
 		BACKFACE_CULLING_OFF;
 		e->bImBeingRendered = true;
@@ -289,6 +292,7 @@ CRenderer::RenderOneNonRoad(CEntity *e)
 		e->bImBeingRendered = false;
 		BACKFACE_CULLING_ON;
 #ifdef PSP
+		rw::psp::vehProfPass = 0;
 		pspVehDraw.alphaUs += pspTimeUs() - pspAlphaT0;
 		pspVehDraw.shineUs += rw::psp::envStats[3] - pspShine0;
 #endif

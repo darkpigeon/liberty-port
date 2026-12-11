@@ -1528,6 +1528,28 @@ renderMeshBase(Atomic *atomic, InstanceDataHeader *header, InstanceData *inst, u
 
 int32 bakeAllowed = 1;	// the game turns it off around things it changes behind our back
 
+// Vehicle parts' drawing, for the log (PROF vehicles drawn): the game sets
+// vehProfPass while it draws a car (1 the body, 2 the see-through pass).
+// vehProf: parts drawn in the body pass, in the see-through pass, meshes;
+// microseconds setting a part up (matrix, lights, clip and detail checks),
+// drawing it (replaying or drawing its meshes, not the shine); then by what
+// bakeLookup did: replayed, recorded, drawn plain as clipped, as near detail
+// (split triangles), as off, as over the 12 recordings a model may make
+enum { BAKE_REPLAYED, BAKE_RECORDED, BAKE_CLIPPED, BAKE_NEAR_DETAIL, BAKE_OFF, BAKE_OVER_LIMIT };
+static int32 bakeWhy;
+int32 vehProfPass;
+uint32 vehProf[11];
+
+static inline void
+vehProfPart(InstanceDataHeader *header, uint32 t0, uint32 t1, uint32 t2)
+{
+	vehProf[vehProfPass == 2 ? 1 : 0]++;
+	vehProf[2] += header->numMeshes;
+	vehProf[3] += t1 - t0;
+	vehProf[4] += t2 - t1;
+	vehProf[5 + bakeWhy]++;
+}
+
 // what the recorded commands depend on: the context (render states,
 // ambient light) and every material's colour and texture
 static uint32
@@ -1551,17 +1573,22 @@ bakeLookup(InstanceDataHeader *header, int32 lit, uint32 *key, unsigned int **re
 	bakeStats[4]++;
 	if(clip.active){
 		bakeStats[5]++;
+		bakeWhy = BAKE_CLIPPED;
 		return 0;
 	}
-	if(!bakeAllowed || !bakeEnabled || drawTess)
+	if(!bakeAllowed || !bakeEnabled || drawTess){
+		bakeWhy = drawTess ? BAKE_NEAR_DETAIL : BAKE_OFF;
 		return 0;
+	}
 	*key = bakeKeyFor(header, lit);
 	for(int i = 0; i < 4; i++)
 		if(header->bake[i] && header->bakeEpoch[i] == bakeEpoch && header->bakeKey[i] == *key){
 			if(bakeReplay(header->bake[i])){
 				drawCalls += header->numMeshes;
+				bakeWhy = BAKE_REPLAYED;
 				return 1;
 			}
+			bakeWhy = BAKE_OFF;
 			return 0;
 		}
 	if(header->bakeRecEpoch != bakeEpoch){
@@ -1570,6 +1597,7 @@ bakeLookup(InstanceDataHeader *header, int32 lit, uint32 *key, unsigned int **re
 	}
 	if(header->bakeRecords < 12)
 		*rec = bakeRecordStart(lit);
+	bakeWhy = *rec ? BAKE_RECORDED : header->bakeRecords >= 12 ? BAKE_OVER_LIMIT : BAKE_OFF;
 	return 0;
 }
 
@@ -1642,6 +1670,7 @@ endCompactUV(InstanceDataHeader *header)
 void
 defaultRenderCB(Atomic *atomic, InstanceDataHeader *header)
 {
+	uint32 vt0 = vehProfPass ? sceKernelGetSystemTimeLow() : 0;
 	uint32 flags = atomic->geometry->flags;
 	setAtomicWorldMatrix(atomic, header);
 	beginCompactUV(header);
@@ -1650,11 +1679,14 @@ defaultRenderCB(Atomic *atomic, InstanceDataHeader *header)
 		disableDiffuseLights();
 	chooseTess(atomic, header);
 	clipSetup(atomic);
+	uint32 vt1 = vehProfPass ? sceKernelGetSystemTimeLow() : 0;
 	uint32 key = 0;
 	unsigned int *rec;
 	if(bakeLookup(header, lit, &key, &rec)){
 		clip.active = false;
 		endCompactUV(header);
+		if(vehProfPass)
+			vehProfPart(header, vt0, vt1, sceKernelGetSystemTimeLow());
 		return;
 	}
 	InstanceData *inst = header->inst;
@@ -1663,6 +1695,8 @@ defaultRenderCB(Atomic *atomic, InstanceDataHeader *header)
 	clip.active = false;
 	bakeStore(header, key, rec);
 	endCompactUV(header);
+	if(vehProfPass)
+		vehProfPart(header, vt0, vt1, sceKernelGetSystemTimeLow());
 }
 
 ObjPipeline*
@@ -1805,6 +1839,7 @@ renderEnvPasses(Atomic *atomic, InstanceDataHeader *header)
 static void
 matfxRenderCB(Atomic *atomic, InstanceDataHeader *header)
 {
+	uint32 vt0 = vehProfPass ? sceKernelGetSystemTimeLow() : 0;
 	uint32 flags = atomic->geometry->flags;
 	// (a compact model has no normals, so never an environment pass, which
 	// would need the texture scale back at 1)
@@ -1815,6 +1850,7 @@ matfxRenderCB(Atomic *atomic, InstanceDataHeader *header)
 		disableDiffuseLights();
 	chooseTess(atomic, header);
 	clipSetup(atomic);
+	uint32 vt1 = vehProfPass ? sceKernelGetSystemTimeLow() : 0;
 	// the model as the default pipeline draws it (recorded and replayed),
 	// then its shine
 	uint32 key = 0;
@@ -1825,6 +1861,8 @@ matfxRenderCB(Atomic *atomic, InstanceDataHeader *header)
 			renderMeshBase(atomic, header, inst, flags, lit);
 		bakeStore(header, key, rec);
 	}
+	if(vehProfPass)
+		vehProfPart(header, vt0, vt1, sceKernelGetSystemTimeLow());
 	if(envMapEnabled){
 		uint32 envT0 = sceKernelGetSystemTimeLow();
 		renderEnvPasses(atomic, header);
