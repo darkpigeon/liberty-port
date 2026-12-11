@@ -1,4 +1,7 @@
 #include "common.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#endif
 
 #include "main.h"
 #include "Pools.h"
@@ -723,6 +726,9 @@ CPed::RestorePreviousState(void)
 uint32
 CPed::ScanForThreats(void)
 {
+#ifdef PSP
+	PspTimed pspTimed_(pspPedProf.scanCalls, pspPedProf.scanUs);	// (PROF peds)
+#endif
 	int fearFlags = m_fearFlags;
 	CVector ourPos = GetPosition();
 	float closestPedDist = 60.0f;

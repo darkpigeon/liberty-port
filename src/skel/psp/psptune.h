@@ -144,5 +144,27 @@ extern volatile int pspLastLap;	// the frame part that finished last (freeze wat
 // with its name, by the thread that ran it (psp.cpp)
 void pspProfSlow(int n, unsigned int us);
 #define PSPPROF_SLOW_US 500000
+
+// PROF peds (every 60 frames in re3_log.txt): what many characters in a
+// fight cost. Times in microseconds, counts of calls; summed over 60 frames.
+struct PspPedProf {
+	unsigned int peds, vehicles, others;	// moving entities processed (sum over the frames)
+	unsigned int pedCtrlUs, vehCtrlUs, otherCtrlUs;	// ProcessControl by kind
+	unsigned int pedColUs, vehColUs, otherColUs;	// first collision pass by kind
+	unsigned int pedCtrlMaxUs; int pedCtrlMaxState, pedCtrlMaxModel;	// the slowest single ped
+	unsigned int losCalls, losUs;	// CWorld::ProcessLineOfSight
+	unsigned int clearCalls, clearUs;	// CWorld::GetIsLineOfSightClear
+	unsigned int fireCalls, fireUs;	// CWeapon::FireInstantHit (a bullet)
+	unsigned int scanCalls, scanUs;	// CPed::ScanForThreats
+	unsigned int bulletsUs;	// CBulletInfo::Update (bullets in flight)
+	unsigned int fighting;	// peds in an attack or fight state (sum over the frames)
+};
+extern PspPedProf pspPedProf;
+// times a function: one more call and its time added
+struct PspTimed {
+	unsigned int *calls, *us, t0;
+	PspTimed(unsigned int &c, unsigned int &u) : calls(&c), us(&u), t0(pspTimeUs()) {}
+	~PspTimed() { ++*calls; *us += pspTimeUs() - t0; }
+};
 #define PSPPROF_LAP(n) do { unsigned int t_ = pspTimeUs(); unsigned int d_ = t_ - pspT_; pspProf[n] += d_; pspT_ = t_; pspLastLap = (n); \
 	if(d_ > PSPPROF_SLOW_US) pspProfSlow(n, d_); } while(0)

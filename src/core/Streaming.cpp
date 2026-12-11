@@ -132,6 +132,28 @@ int32 CStreaming::ms_channelError;
 int32 CStreaming::ms_numVehiclesLoaded;
 int32 CStreaming::ms_vehiclesLoaded[MAXVEHICLESLOADED];
 int32 CStreaming::ms_lastVehicleDeleted;
+#ifdef PSP
+extern int32 desiredNumVehiclesLoaded;
+static bool pspRemovingLoadedVehicle;	// RemoveLoadedVehicle's own removal (clears the entry itself)
+// the loaded vehicles list in the log: why, the model, who, the count and each entry
+void
+pspLogVehicleList(const char *why, int32 modelId, void *caller)
+{
+	char b[600];
+	int n = snprintf(b, sizeof(b), "VEHICLES: %s: model %d %s (from %08x), count %d, wanted %d, next %d, list:",
+		why, (int)modelId, modelId >= 0 && modelId < MODELINFOSIZE && CModelInfo::GetModelInfo(modelId) ? CModelInfo::GetModelInfo(modelId)->GetModelName() : "?",
+		(unsigned)(uintptr)caller, (int)CStreaming::ms_numVehiclesLoaded, (int)desiredNumVehiclesLoaded, (int)CStreaming::ms_lastVehicleDeleted);
+	for(int i = 0; i < MAXVEHICLESLOADED && n < (int)sizeof(b) - 40; i++){
+		int id = CStreaming::ms_vehiclesLoaded[i];
+		if(id < 0)
+			n += snprintf(b + n, sizeof(b) - n, " -");
+		else
+			n += snprintf(b + n, sizeof(b) - n, " %s(%d%s)", CModelInfo::GetModelInfo(id) ? CModelInfo::GetModelInfo(id)->GetModelName() : "?",
+				(int)CStreaming::ms_aInfoForModel[id].m_loadState, CModelInfo::GetModelInfo(id) && CModelInfo::GetModelInfo(id)->GetNumRefs() ? ",used" : "");
+	}
+	debug("%s\n", b);
+}
+#endif
 CDirectory *CStreaming::ms_pExtraObjectsDir;
 int32 CStreaming::ms_numPriorityRequests;
 bool CStreaming::ms_hasLoadedLODs;
@@ -1047,6 +1069,21 @@ CStreaming::RemoveModel(int32 id)
 		return;
 #ifdef PSP
 	pspLastRemovedModel = id;
+	{
+		// a car model removed while it's still in the loaded vehicles list
+		// (only RemoveLoadedVehicle clears its entry): the list and its
+		// count go out of step, AddToLoadedVehiclesList's assert. Who did it
+		// (the code address: minus the log's code base, a place in the ELF)
+		extern void pspLogVehicleList(const char *why, int32 modelId, void *caller);
+		static int reported;
+		if(id < STREAM_OFFSET_TXD && reported < 6)
+			for(i = 0; i < MAXVEHICLESLOADED; i++)
+				if(ms_vehiclesLoaded[i] == id && !pspRemovingLoadedVehicle){
+					reported++;
+					pspLogVehicleList("car model removed but still in the list", id, __builtin_return_address(0));
+					break;
+				}
+	}
 #endif
 
 	if(ms_aInfoForModel[id].m_loadState == STREAMSTATE_LOADED){
@@ -1263,7 +1300,13 @@ CStreaming::RemoveLoadedVehicle(void)
 	}
 	return false;
 found:
+#ifdef PSP
+	pspRemovingLoadedVehicle = true;
 	RemoveModel(ms_vehiclesLoaded[ms_lastVehicleDeleted]);
+	pspRemovingLoadedVehicle = false;
+#else
+	RemoveModel(ms_vehiclesLoaded[ms_lastVehicleDeleted]);
+#endif
 	ms_numVehiclesLoaded--;
 	ms_vehiclesLoaded[ms_lastVehicleDeleted] = -1;
 	return true;
@@ -1525,6 +1568,14 @@ CStreaming::AddToLoadedVehiclesList(int32 modelId)
 			if(ms_lastVehicleDeleted == MAXVEHICLESLOADED)
 				ms_lastVehicleDeleted = 0;
 		}
+#ifdef PSP
+		{
+			extern void pspLogVehicleList(const char *why, int32 modelId, void *caller);
+			static int reported;
+			if(ms_vehiclesLoaded[ms_lastVehicleDeleted] != -1 && reported++ < 4)
+				pspLogVehicleList("no free place in the list although the count says there is", modelId, __builtin_return_address(0));
+		}
+#endif
 		assert(ms_vehiclesLoaded[ms_lastVehicleDeleted] == -1);
 		ms_numVehiclesLoaded++;
 	}else{

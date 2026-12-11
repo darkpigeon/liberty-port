@@ -1,4 +1,7 @@
 #include "common.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#endif
 
 #include "BulletInfo.h"
 
@@ -90,6 +93,10 @@ void CBulletInfo::Update(void)
 #ifdef SQUEEZE_PERFORMANCE
 	if (bulletInfoInUse == 0)
 		return;
+#endif
+#ifdef PSP
+	static unsigned int pspUpdates;
+	PspTimed pspTimed_(pspUpdates, pspPedProf.bulletsUs);	// (PROF peds)
 #endif
 	bool bAddSound = true;
 	bPlayerSniperBullet = false;

@@ -258,17 +258,20 @@ pspLog(const char *str)
 	sceKernelSignalSema(logSema, 1);
 }
 
+uint32 pspLogIoUs;	// time spent writing the log to the Memory Stick (SPIKE lines)
 static void
 pspLogLocked(const char *str, char *logBuf, int logSize, int &logLen)
 {
 	if(str == nil){
 		if(logLen > 0){
+			uint32 t0 = sceKernelGetSystemTimeLow();
 			if(logFd < 0)
 				logFd = openLog();
 			if(logFd >= 0)
 				sceIoWrite(logFd, logBuf, logLen);
 			logLen = 0;
 			logWritten();
+			pspLogIoUs += sceKernelGetSystemTimeLow() - t0;
 		}
 		return;
 	}
@@ -2582,7 +2585,9 @@ pspMainRunUs(void)
 	return st.runClocks.low;
 }
 #define PSP_GEWAIT rw::psp::geWaitUs
-static uint32 profPrev[PSPPROF_SLOTS], geWaitPrev;	// profiler at the end of the last frame (spike log)
+static uint32 profPrev[PSPPROF_SLOTS], geWaitPrev;
+static uint32 pspStatsUs, logIoPrev;	// this frame's log figures, log writing at the last frame (SPIKE)
+PspPedProf pspPedProf;	// profiler at the end of the last frame (spike log)
 // per-frame work (CPU, including any wait for the GE) of the last 60 frames
 static uint32 busySum, busyMax, busyOver, gapMax, gapOver;
 uint32 pspBusyAvgUs = 0, pspBusyMaxUs = 0;	// last window, for auto quality
@@ -2624,6 +2629,7 @@ psCameraShowRaster(RwCamera *camera)
 		// writes and closes on the Memory Stick: a 200 ms freeze every 2 s.
 		// Now one write at the end of the block.
 		pspLogBatch = true;
+		uint32 statsT0 = sceKernelGetSystemTimeLow();
 		if(pspLogOn())	// (walks the heap and every model: only for the log)
 			psPrintMemory("frame");
 		{
@@ -2812,11 +2818,35 @@ psCameraShowRaster(RwCamera *camera)
 		extern int gColPlaneRecalcs, gColPlaneTris;
 		debug("PROF collision cache: %d models / %d triangles recalculated per 60 frames\n", gColPlaneRecalcs, gColPlaneTris);
 		gColPlaneRecalcs = gColPlaneTris = 0;
+		{
+			// what many characters in a fight cost (ms a frame, calls a frame)
+			PspPedProf &p = pspPedProf;
+#define PMS(us) (unsigned)((us)/60000), (unsigned)((us)/6000%10)
+#define PCALLS(n) (unsigned)((n)/60), (unsigned)((n)/6%10)
+			debug("PROF peds: %u.%u peds, %u.%u fighting, %u.%u vehicles, %u.%u other a frame | control: peds %u.%u ms, vehicles %u.%u, other %u.%u, "
+				"slowest ped %u.%u ms (model %d, state %d) | collision: peds %u.%u, vehicles %u.%u, other %u.%u | "
+				"line of sight: %u.%u a frame %u.%u ms, clear checks %u.%u a frame %u.%u ms | bullets fired %u.%u a frame %u.%u ms, in flight %u.%u ms | "
+				"threat scans %u.%u a frame %u.%u ms\n",
+				PCALLS(p.peds), PCALLS(p.fighting), PCALLS(p.vehicles), PCALLS(p.others),
+				PMS(p.pedCtrlUs), PMS(p.vehCtrlUs), PMS(p.otherCtrlUs),
+				(unsigned)(p.pedCtrlMaxUs/1000), (unsigned)(p.pedCtrlMaxUs/100%10), p.pedCtrlMaxModel, p.pedCtrlMaxState,
+				PMS(p.pedColUs), PMS(p.vehColUs), PMS(p.otherColUs),
+				PCALLS(p.losCalls), PMS(p.losUs), PCALLS(p.clearCalls), PMS(p.clearUs),
+				PCALLS(p.fireCalls), PMS(p.fireUs), PMS(p.bulletsUs),
+				PCALLS(p.scanCalls), PMS(p.scanUs));
+#undef PMS
+#undef PCALLS
+			memset(&pspPedProf, 0, sizeof(pspPedProf));
+			pspPedProf.pedCtrlMaxModel = -1;
+		}
 		memset(pspProf, 0, sizeof(pspProf));
 		memset(profPrev, 0, sizeof(profPrev));
 		pspLogBatch = false;
 		if(pspLogEveryLine)
 			pspLogFlush();
+		// (the block itself: the heap walk and its writing, in this frame)
+		pspStatsUs = sceKernelGetSystemTimeLow() - statsT0;
+		debug("LOG: this block of figures took %u ms to make and write\n", (unsigned)(pspStatsUs/1000));
 	}
 #ifdef LEGACY_MENU_OPTIONS
 	if(FrontEndMenuManager.m_PrefsVsync || FrontEndMenuManager.m_bMenuActive)
@@ -2850,6 +2880,13 @@ psCameraShowRaster(RwCamera *camera)
 					if(d > 1500 && lp - line < 220)
 						lp += sprintf(lp, " %d:%u.%u", i, d/1000, d/100%10);
 				}
+				// time that is no part of the game: the log's own figures and its
+				// writing to the Memory Stick in this frame
+				{
+					uint32 io = pspLogIoUs - logIoPrev;
+					if(pspStatsUs > 1000 || io > 1000)
+						lp += sprintf(lp, " | log: figures %u ms, writing %u ms", (unsigned)(pspStatsUs/1000), (unsigned)(io/1000));
+				}
 				extern unsigned int pspSlowestEntityUs; extern int pspSlowestEntity;
 				if(pspSlowestEntityUs > 2000 && pspSlowestEntity >= 0)
 					lp += sprintf(lp, " | slowest %s %u.%u ms", CModelInfo::GetModelInfo(pspSlowestEntity)->GetModelName(),
@@ -2857,6 +2894,8 @@ psCameraShowRaster(RwCamera *camera)
 				debug("%s\n", line);
 			}
 			{ extern unsigned int pspSlowestEntityUs; pspSlowestEntityUs = 0; }
+			pspStatsUs = 0;
+			logIoPrev = pspLogIoUs;
 			avgBusy = (avgBusy*15 + busy)/16;
 			geWaitPrev = PSP_GEWAIT;
 			memcpy(profPrev, pspProf, sizeof(profPrev));

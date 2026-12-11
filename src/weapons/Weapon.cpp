@@ -1,4 +1,7 @@
 #include "common.h"
+#ifdef PSP
+#include "../skel/psp/psptune.h"
+#endif
 
 #include "Weapon.h"
 #include "AnimBlendAssociation.h"
@@ -531,6 +534,9 @@ CWeapon::FireMelee(CEntity *shooter, CVector &fireSource)
 bool
 CWeapon::FireInstantHit(CEntity *shooter, CVector *fireSource)
 {
+#ifdef PSP
+	PspTimed pspTimed_(pspPedProf.fireCalls, pspPedProf.fireUs);	// (PROF peds)
+#endif
 	ASSERT(shooter!=nil);
 	ASSERT(fireSource!=nil);
 

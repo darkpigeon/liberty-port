@@ -168,6 +168,9 @@ CWorld::ProcessLineOfSight(const CVector &point1, const CVector &point2, CColPoi
                            bool checkBuildings, bool checkVehicles, bool checkPeds, bool checkObjects,
                            bool checkDummies, bool ignoreSeeThrough, bool ignoreSomeObjects)
 {
+#ifdef PSP
+	PspTimed pspTimed_(pspPedProf.losCalls, pspPedProf.losUs);
+#endif
 	int x, xstart, xend;
 	int y, ystart, yend;
 	int y1, y2;
@@ -466,6 +469,9 @@ CWorld::GetIsLineOfSightClear(const CVector &point1, const CVector &point2, bool
                               bool checkPeds, bool checkObjects, bool checkDummies, bool ignoreSeeThrough,
                               bool ignoreSomeObjects)
 {
+#ifdef PSP
+	PspTimed pspTimed_(pspPedProf.clearCalls, pspPedProf.clearUs);
+#endif
 	int x, xstart, xend;
 	int y, ystart, yend;
 	int y1, y2;
@@ -1893,7 +1899,34 @@ CWorld::Process(void)
 			if(movingEnt->bRemoveFromWorld) {
 				RemoveEntityInsteadOfProcessingIt(movingEnt);
 			} else {
+#ifdef PSP
+				// PROF peds: ProcessControl by kind, the slowest ped
+				unsigned int tc = pspTimeUs();
+				bool isPed = movingEnt->IsPed();
+				int pedState = isPed ? ((CPed*)movingEnt)->m_nPedState : 0;
+				int mi = movingEnt->GetModelIndex();
+				if(isPed && (pedState == PED_ATTACK || pedState == PED_FIGHT || pedState == PED_AIM_GUN))
+					pspPedProf.fighting++;
 				movingEnt->ProcessControl();
+				unsigned int dc = pspTimeUs() - tc;
+				if(isPed){
+					pspPedProf.peds++;
+					pspPedProf.pedCtrlUs += dc;
+					if(dc > pspPedProf.pedCtrlMaxUs){
+						pspPedProf.pedCtrlMaxUs = dc;
+						pspPedProf.pedCtrlMaxState = pedState;
+						pspPedProf.pedCtrlMaxModel = mi;
+					}
+				}else if(movingEnt->IsVehicle()){
+					pspPedProf.vehicles++;
+					pspPedProf.vehCtrlUs += dc;
+				}else{
+					pspPedProf.others++;
+					pspPedProf.otherCtrlUs += dc;
+				}
+#else
+				movingEnt->ProcessControl();
+#endif
 				if(movingEnt->GetIsStatic()) { movingEnt->RemoveFromMovingList(); }
 			}
 		}
@@ -1927,7 +1960,16 @@ CWorld::Process(void)
 			for(CPtrNode *node = ms_listMovingEntityPtrs.first; node; node = node->next) {
 				CEntity *movingEnt = (CEntity *)node->item;
 				if(!movingEnt->bIsInSafePosition) {
+#ifdef PSP
+					unsigned int tc = pspTimeUs();
 					movingEnt->ProcessCollision();
+					unsigned int dc = pspTimeUs() - tc;
+					if(movingEnt->IsPed()) pspPedProf.pedColUs += dc;
+					else if(movingEnt->IsVehicle()) pspPedProf.vehColUs += dc;
+					else pspPedProf.otherColUs += dc;
+#else
+					movingEnt->ProcessCollision();
+#endif
 					movingEnt->GetMatrix().UpdateRW();
 					movingEnt->UpdateRwFrame();
 				}
