@@ -63,7 +63,7 @@ public:
 	static void Initialise(void);
 	static void Shutdown(void);
 	static void Update(void);
-	static void UpdateLogicalFrame(void);
+	static void UpdateLogicalFrame(int frames = 1);	// (PSP: 2 = one step for two logical frames)
 	static void SetTimeStepForRender(void);
 	static bool IsLogicalFrameDue(float msSinceUpdate);
 	static void Suspend(void);

@@ -381,6 +381,8 @@ int pspChaseSoundLimit = 12;	// chase_sound_limit: most sounds at once at wanted
 static bool gotChaseSoundLimit;
 int pspDeadBodyLimit = 12;	// dead_body_limit: most dead characters lying around (Population.cpp; 0: no limit)
 static bool gotDeadBodyLimit;
+int pspMergeLogicSteps = 1;	// merge_logic_steps: one game step for two when behind (main.cpp Idle)
+static bool gotMergeLogicSteps;
 static int pspVectorUnit = 1;
 int pspAudioLog;	// testing aid: autostart.txt "audiolog"
 static int pspTestHoldR;
@@ -564,6 +566,10 @@ static const char *tuneHelp =
 	"# chase_sound_limit: at wanted level 2 and up, at most this many sounds at once (4-27):\n"
 	"#   the most important and loudest, as when all of the game's channels are taken.\n"
 	"#   Mixing 15-22 sounds took up to 11 ms a frame in chases. 0 = no limit (27)\n"
+	"# merge_logic_steps: 1 = when a frame takes more than 33 ms, the game moves on in one\n"
+	"#   step of twice the time instead of running its logic twice (half the CPU for\n"
+	"#   the game, as the PC game did when slow: physics and AI a little coarser).\n"
+	"#   0 = two full steps (the logic costs double in big fights) (default 1)\n"
 	"# dead_body_limit: at most this many dead characters lying around outside (12):\n"
 	"#   past it, random characters' bodies fade out (off screen first, then the oldest).\n"
 	"#   The scripts' characters (shop clerks, dancers) count but are left to the\n"
@@ -633,6 +639,7 @@ pspLoadTune(void)
 			else if(strcmp(key, "car_reflections_distance") == 0){ pspReflectionDistance = Clamp(val, 5.0f, 300.0f); gotReflectionDistance = true; found--; }
 			else if(strcmp(key, "chase_sounds") == 0){ pspChaseSounds = (int)val != 0; gotChaseSounds = true; found--; }
 			else if(strcmp(key, "dead_body_limit") == 0){ pspDeadBodyLimit = (int)val < 0 ? 0 : (int)val; gotDeadBodyLimit = true; found--; }
+			else if(strcmp(key, "merge_logic_steps") == 0){ pspMergeLogicSteps = (int)val != 0; gotMergeLogicSteps = true; found--; }
 			else if(strcmp(key, "chase_sound_limit") == 0){ pspChaseSoundLimit = (int)val <= 0 ? 0 : Clamp((int)val, 4, 27); gotChaseSoundLimit = true; found--; }
 			else if(strcmp(key, "crash_log") == 0) ;	// (read at the start: crashLogSetting)
 			else if(strcmp(key, "audio") == 0) pspTune.audio = (int)val;
@@ -718,7 +725,7 @@ pspLoadTune(void)
 #endif
 	// new file, or settings added by a newer version missing: (re)write it
 	// with the current values so every setting is listed
-	if(found < 29 || version < SETTINGS_VERSION || limited || oldName || !gotReflectionDistance || !gotChaseSounds || !gotChaseSoundLimit || !gotDeadBodyLimit){	// (a file from before car_reflections_distance: written again with it)	// (limited: the file shows what's used)
+	if(found < 29 || version < SETTINGS_VERSION || limited || oldName || !gotReflectionDistance || !gotChaseSounds || !gotChaseSoundLimit || !gotDeadBodyLimit || !gotMergeLogicSteps){	// (a file from before car_reflections_distance: written again with it)	// (limited: the file shows what's used)
 		f = fopen(pspUserPath(SETTINGS_FILE), "w");
 		if(f){
 			fputs(tuneHelp, f);
@@ -743,14 +750,15 @@ pspLoadTune(void)
 			fprintf(f, "chase_sounds=%d\n", pspChaseSounds);
 			fprintf(f, "chase_sound_limit=%d\n", pspChaseSoundLimit);
 			fprintf(f, "dead_body_limit=%d\n", pspDeadBodyLimit);
+			fprintf(f, "merge_logic_steps=%d\n", pspMergeLogicSteps);
 			fclose(f);
 		}
 	}
 	char b[320];
-	snprintf(b, sizeof(b), "settings: draw_distance %d lod_scale %.2f peds %.2f cars %.2f shadows %d particles %d water %d reflections %d ground_fix %.1f audio %d music %d near %.2f bias %d/%d chase_sounds %d limit %d bodies %d\n",
+	snprintf(b, sizeof(b), "settings: draw_distance %d lod_scale %.2f peds %.2f cars %.2f shadows %d particles %d water %d reflections %d ground_fix %.1f audio %d music %d near %.2f bias %d/%d chase_sounds %d limit %d bodies %d merge_steps %d\n",
 		(int)pspTune.drawDistance, pspTune.lodScale, pspTune.pedDensity, pspTune.carDensity,
 		pspTune.shadows, pspTune.particles, pspTune.detailWater, pspTune.carReflections, pspTune.groundFix,
-		pspTune.audio, pspTune.music, pspTune.nearClip, pspTune.roadDepthBias, pspTune.decalDepthBias, pspChaseSounds, pspChaseSoundLimit, pspDeadBodyLimit);
+		pspTune.audio, pspTune.music, pspTune.nearClip, pspTune.roadDepthBias, pspTune.decalDepthBias, pspChaseSounds, pspChaseSoundLimit, pspDeadBodyLimit, pspMergeLogicSteps);
 	pspLog(b);
 	extern int pspApplyHeapLimit(int);
 	pspApplyHeapLimit(pspHeapLimitKB);
@@ -2587,7 +2595,8 @@ pspMainRunUs(void)
 #define PSP_GEWAIT rw::psp::geWaitUs
 static uint32 profPrev[PSPPROF_SLOTS], geWaitPrev;
 static uint32 pspStatsUs, logIoPrev;	// this frame's log figures, log writing at the last frame (SPIKE)
-PspPedProf pspPedProf;	// profiler at the end of the last frame (spike log)
+PspPedProf pspPedProf;
+unsigned int pspMergedSteps;	// merge_logic_steps: steps merged in the last 60 frames	// profiler at the end of the last frame (spike log)
 // per-frame work (CPU, including any wait for the GE) of the last 60 frames
 static uint32 busySum, busyMax, busyOver, gapMax, gapOver;
 uint32 pspBusyAvgUs = 0, pspBusyMaxUs = 0;	// last window, for auto quality
@@ -2834,6 +2843,26 @@ psCameraShowRaster(RwCamera *camera)
 				PCALLS(p.losCalls), PMS(p.losUs), PCALLS(p.clearCalls), PMS(p.clearUs),
 				PCALLS(p.fireCalls), PMS(p.fireUs), PMS(p.bulletsUs),
 				PCALLS(p.scanCalls), PMS(p.scanUs));
+			{
+				// which code asks for the line of sight tests: the top 6 by time
+				// (an address: minus the code base's text address, a place in the ELF)
+				char lb[400], *lp2 = lb;
+				lp2 += sprintf(lp2, "PROF line of sight callers a frame:");
+				for(int k = 0; k < 6; k++){
+					int best = -1;
+					for(int i = 0; i < PSP_LOS_SITES; i++)
+						if(pspLosSites[i].calls && (best < 0 || pspLosSites[i].us > pspLosSites[best].us))
+							best = i;
+					if(best < 0)
+						break;
+					lp2 += sprintf(lp2, " %08x %u.%u (%u.%u ms)", (unsigned)pspLosSites[best].addr,
+						PCALLS(pspLosSites[best].calls), PMS(pspLosSites[best].us));
+					pspLosSites[best].calls = 0;
+				}
+				debug("%s | logic steps merged %u\n", lb, pspMergedSteps);
+				memset(pspLosSites, 0, sizeof(pspLosSites));
+				pspMergedSteps = 0;
+			}
 			// the peds in it: whose, police, and what their control costs
 			debug("PROF peds by owner a frame: random %u.%u (%u.%u ms), mission %u.%u (%u.%u ms) | police on foot %u.%u (%u.%u ms)\n",
 				PCALLS(p.pedBy[0]), PMS(p.pedByUs[0]), PCALLS(p.pedBy[1]), PMS(p.pedByUs[1]), PCALLS(p.pedCops), PMS(p.pedCopsUs));

@@ -113,6 +113,8 @@ void pspMeasureFixedData(int step);	// PSP-1000: measures the fixed game data wh
 int pspSfxCacheUsedKB(void);
 extern int pspChaseSounds;	// chase_sounds in psp_settings.txt (psp.cpp)
 extern int pspDeadBodyLimit;	// dead_body_limit in psp_settings.txt (psp.cpp)
+extern int pspMergeLogicSteps;	// merge_logic_steps in psp_settings.txt (psp.cpp)
+extern unsigned int pspMergedSteps;	// game steps merged (two in one), for the log
 void pspLimitDeadBodies(void);	// every frame (Population.cpp)
 extern int pspChaseSoundLimit;	// chase_sound_limit in psp_settings.txt (psp.cpp)
 extern int pspSoundLimitNow;	// that, while wanted 2+ (AudioLogic.cpp)
@@ -169,6 +171,15 @@ struct PspPedProf {
 	unsigned int pedCops, pedCopsUs;	// police on foot, any owner
 };
 extern PspPedProf pspPedProf;
+// the code that asks for line of sight tests (World.cpp)
+#define PSP_LOS_SITES 12
+struct PspLosSite { uintptr addr; unsigned int calls, us; };
+extern PspLosSite pspLosSites[PSP_LOS_SITES];
+struct PspLosTimer {
+	void *addr; unsigned int t0;
+	PspLosTimer(void *a) : addr(a), t0(pspTimeUs()) {}
+	~PspLosTimer();
+};
 // times a function: one more call and its time added
 struct PspTimed {
 	unsigned int *calls, *us, t0;

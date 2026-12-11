@@ -165,7 +165,7 @@ void CTimer::Update(void)
 
 // Called once per logical frame. Moves the game clock on by one logical frame,
 // so the game gets the same clock it got when it rendered at the logical frame rate.
-void CTimer::UpdateLogicalFrame(void)
+void CTimer::UpdateLogicalFrame(int frames)
 {
 	double frameTime;
 
@@ -177,7 +177,7 @@ void CTimer::UpdateLogicalFrame(void)
 
 	m_snPreviousTimeInMilliseconds = m_snTimeInMilliseconds;
 
-	pauseModeFraction += LOGICAL_FRAME_MS;
+	pauseModeFraction += LOGICAL_FRAME_MS * frames;
 	m_snTimeInMillisecondsPauseMode += uint32(pauseModeFraction);
 	pauseModeFraction -= uint32(pauseModeFraction);
 
@@ -185,7 +185,7 @@ void CTimer::UpdateLogicalFrame(void)
 		ms_fTimeStep = 0.0f;
 	else
 	{
-		frameTime = LOGICAL_FRAME_MS * ms_fTimeScale;
+		frameTime = LOGICAL_FRAME_MS * frames * ms_fTimeScale;
 		gameTimeFraction += frameTime;
 		m_snTimeInMilliseconds += uint32(gameTimeFraction);
 		m_snTimeInMillisecondsNonClipped += uint32(gameTimeFraction);
@@ -202,8 +202,9 @@ void CTimer::UpdateLogicalFrame(void)
 	{
 		ms_fTimeStep = Min(3.0f, ms_fTimeStep);
 
-		if ( (m_snTimeInMilliseconds - m_snPreviousTimeInMilliseconds) > 60 )
-			m_snTimeInMilliseconds = m_snPreviousTimeInMilliseconds + 60;
+		// (a merged step is 67 ms: its time is kept, the 60 ms cap is for a single one)
+		if ( (m_snTimeInMilliseconds - m_snPreviousTimeInMilliseconds) > 60 * (uint32)frames )
+			m_snTimeInMilliseconds = m_snPreviousTimeInMilliseconds + 60 * frames;
 	}
 
 	if ( CRecordDataForChase::IsRecording() )

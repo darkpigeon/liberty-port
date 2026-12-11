@@ -163,6 +163,36 @@ CWorld::CameraToIgnoreThisObject(CEntity *ent)
 	return ((CObject *)ent)->m_bCameraToAvoidThisObject != 1;
 }
 
+#ifdef PSP
+// PROF line of sight callers: the code addresses that ask for the most tests
+// (minus the log's "code base" text address: a place in the ELF)
+void *pspLosCaller;	// set by CWeapon::ProcessLineOfSight (a wrapper) to its own caller
+PspLosSite pspLosSites[PSP_LOS_SITES];
+PspLosTimer::~PspLosTimer()
+{
+	unsigned int us = pspTimeUs() - t0;
+	uintptr a = (uintptr)addr;
+	if(pspLosCaller){
+		a = (uintptr)pspLosCaller;	// (through the weapon wrapper)
+		pspLosCaller = nil;
+	}
+	int i, low = 0;
+	for(i = 0; i < PSP_LOS_SITES; i++){
+		if(pspLosSites[i].addr == a){
+			pspLosSites[i].calls++;
+			pspLosSites[i].us += us;
+			return;
+		}
+		if(pspLosSites[i].us < pspLosSites[low].us)
+			low = i;
+	}
+	// a new one takes the place of the cheapest so far
+	pspLosSites[low].addr = a;
+	pspLosSites[low].calls = 1;
+	pspLosSites[low].us = us;
+}
+#endif
+
 bool
 CWorld::ProcessLineOfSight(const CVector &point1, const CVector &point2, CColPoint &point, CEntity *&entity,
                            bool checkBuildings, bool checkVehicles, bool checkPeds, bool checkObjects,
@@ -170,6 +200,7 @@ CWorld::ProcessLineOfSight(const CVector &point1, const CVector &point2, CColPoi
 {
 #ifdef PSP
 	PspTimed pspTimed_(pspPedProf.losCalls, pspPedProf.losUs);
+	PspLosTimer pspLosTimer_(__builtin_return_address(0));	// (which code asked: PROF line of sight callers)
 #endif
 	int x, xstart, xend;
 	int y, ystart, yend;

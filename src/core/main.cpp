@@ -79,6 +79,7 @@
 #ifdef PSP
 #include "../skel/psp/psptune.h"
 #include <pspthreadman.h>
+#include "Record.h"
 #endif
 #ifdef PSP
 uint32 pspAudioGameUs;	// DMAudio.Service on the game thread (PROF audio)
@@ -1928,8 +1929,23 @@ Idle(void *arg)
 #ifndef PSP_NO_INTERPOLATION
 		RestoreMovingEntities();
 #endif
+#ifdef PSP
+		// merge_logic_steps: two logical frames due (the frame took over 33 ms),
+		// one step over both: the game's time goes on as before, the logic
+		// costs once (it was 2x in big fights: 46 ped updates a frame for 23)
+		int mergedFrames = 1;
+		if(pspMergeLogicSteps && logicalFrames == 2 && !CRecordDataForChase::IsRecording()){
+			logicalFrames = 1;
+			mergedFrames = 2;
+			pspMergedSteps++;
+		}
+#endif
 		for(uint32 i = 0; i < logicalFrames; i++){
+#ifdef PSP
+			CTimer::UpdateLogicalFrame(mergedFrames);
+#else
 			CTimer::UpdateLogicalFrame();
+#endif
 #ifndef PSP_NO_INTERPOLATION
 			SnapshotMovingEntities();
 #endif
